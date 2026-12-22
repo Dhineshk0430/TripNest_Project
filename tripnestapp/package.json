@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "start": "node server/index.js",
     "server": "node server/index.js",
     "seed": "node server/db/seed.js",
     "test": "node --test tests/budgetEngine.test.js tests/marketplaceFlows.test.js tests/mapService.test.js",

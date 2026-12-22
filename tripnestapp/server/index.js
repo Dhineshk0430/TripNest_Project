@@ -1,10 +1,22 @@
-import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import { Server as SocketIOServer } from 'socket.io';
 import { GoogleGenAI, Type } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+dotenv.config({ path: path.join(ROOT_DIR, '.env') });
+if (fs.existsSync(path.join(ROOT_DIR, '.env.local'))) {
+  dotenv.config({ path: path.join(ROOT_DIR, '.env.local'), override: false });
+}
 
 const PORT = Number(process.env.PORT || 5000);
 const JWT_SECRET = process.env.JWT_SECRET || 'tripnest_jwt_secret_key_tamizhnadu_travel_2026';
@@ -725,7 +737,13 @@ const PLAN_RESPONSE_SCHEMA = {
   required: ['tripTitle', 'totalEstimatedCostINR', 'days'],
 };
 
-const GEMINI_PLANNER_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+const GEMINI_PLANNER_MODELS = [
+  { model: 'gemini-3.1-flash-lite', extraConfig: { thinkingConfig: { thinkingBudget: 0 } } },
+  { model: 'gemini-3.5-flash-lite', extraConfig: {} },
+  { model: 'gemini-3.5-flash', extraConfig: { thinkingConfig: { thinkingBudget: 0 } } },
+  { model: 'gemini-3.6-flash', extraConfig: { thinkingConfig: { thinkingBudget: 0 } } },
+  { model: 'gemini-3.8-flash', extraConfig: { thinkingConfig: { thinkingBudget: 0 } } },
+];
 
 const CITY_COORDS = {
   'chennai international airport': [12.9941, 80.1709],
@@ -1016,11 +1034,30 @@ function buildRealisticPrompt(payload = {}) {
   const transportCategory = String(payload.transportCategory || 'public').toLowerCase();
   const transportSubMode = String(payload.transportSubMode || (transportCategory === 'public' ? 'bus' : 'cab'));
   const travelDate = String(payload.travelDate || '');
+  const includeRestaurants = payload.includeRestaurants !== false;
+  const includeStays = payload.includeStays !== false;
+  const includeGuides = payload.includeGuides !== false;
+  const includeFacilities = payload.includeFacilities !== false;
+  const selectedFacilities = Array.isArray(payload.selectedFacilities) && payload.selectedFacilities.length > 0
+    ? payload.selectedFacilities
+    : ['Cab & Bike Taxi', 'Verified Hotels & Stays', 'Verified Restaurants & Dining', 'Govt. Certified Local Guides', 'Downloaded Offline Google Maps', '24/7 AI Companion & Support'];
   const isOwnVehicle = transportCategory === 'individual' && (transportSubMode === 'private_car' || transportSubMode === 'bike');
   const ownFuel = isOwnVehicle ? calcOwnVehicleFuelCost(payload) : null;
   const ownVehicleRule = ownFuel
     ? `\n- OWN VEHICLE FUEL CALCULATION REQUIRED: Using ${payload.ownVehicleModel || transportSubMode} (${ownFuel.mileage} km/L) at ₹${ownFuel.fuelPrice}/L over ~${ownFuel.totalKm} km (${ownFuel.oneWayKm} km × 2 + ${ownFuel.localKm} km local): exact Fuel Cost ₹${ownFuel.fuelCost} (${ownFuel.liters}L) + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost} = Total Transport ₹${ownFuel.totalTransportCost}. Use ₹${ownFuel.totalTransportCost} in recommendedTransportPlan.estimatedTransportCostINR and totalEstimatedCostINR.`
     : '';
+  const restaurantRule = includeRestaurants
+    ? `- Populate "recommendedRestaurants" with 2 to 4 realistic local dining options near ${destination}${payload.restaurantPreference ? ` matching "${payload.restaurantPreference}"` : ''} with real INR costs.`
+    : '- Return an empty array [] for "recommendedRestaurants".';
+  const stayRule = includeStays
+    ? `- Populate "recommendedStays" with realistic actual hotel/homestay per-night tariffs in INR in ${destination}${payload.stayPreference ? ` matching "${payload.stayPreference}"` : ''} (do not artificially lower prices to fit the customer's budget).`
+    : '- Return an empty array [] for "recommendedStays".';
+  const guideRule = includeGuides
+    ? `- Populate "recommendedGuides" with 1 to 3 local certified guide options for ${destination}${payload.guidePreference ? ` matching "${payload.guidePreference}"` : ''} with real INR fees.`
+    : '- Return an empty array [] for "recommendedGuides".';
+  const facilityRule = includeFacilities
+    ? `- Populate "recommendedFacilities" with helpful TripNest services from (${selectedFacilities.join(', ')}) and estimated INR costs.`
+    : '- Return an empty array [] for "recommendedFacilities".';
 
   return `Create a realistic, geographically sensible ${days}-day travel itinerary for "${destination}" starting from "${origin}"${travelDate ? ` departing on ${travelDate}` : ''} for ${travelers} traveler(s).
 (Customer reference budget: ₹${budget} INR — DO NOT force, shrink, or cap prices to fit this target.)
@@ -1032,8 +1069,10 @@ Guidelines:
 - Group nearby attractions together in each day so travel time makes sense.
 - Include realistic time slots, real places/neighborhoods in ${destination}, helpful 1-2 sentence descriptions, category ("Sightseeing", "Food", "Transit", "Hidden Gem", or "Leisure"), and realistic estimatedCostINR for the group.
 - Populate "recommendedTransportPlan" with realistic round-trip intercity + local transit options and estimatedTransportCostINR.
-- Populate "recommendedStays" with realistic actual hotel/homestay per-night tariffs in INR (do not artificially lower prices to fit the customer's budget).
-- Populate "recommendedRestaurants", "recommendedGuides", and "recommendedFacilities" with real-world INR costs where applicable.
+${stayRule}
+${restaurantRule}
+${guideRule}
+${facilityRule}
 - REALITY PRICING RULE: Calculate ALL prices strictly from real-world current market rates in India (actual intercity bus/train/flight/cab fares, real hotel tariffs for ${Math.max(0, days - 1)} night(s) and ${Math.ceil(travelers / 2)} room(s), realistic meals for ${travelers} traveler(s), local guide fees, and entry tickets). NEVER compress or adjust costs to match the customer's ₹${budget} INR reference budget. Set totalEstimatedCostINR to the true realistic total cost in INR.`;
 }
 
@@ -1059,12 +1098,20 @@ function attachBudgetAssessment(plan, targetBudgetINR) {
   };
 }
 
-async function generatePlanWithGemini(promptText) {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+function resolveGeminiApiKey(customKey = '') {
+  return String(customKey || process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+}
+
+async function generatePlanWithGemini(promptText, customKey = '') {
+  const apiKey = resolveGeminiApiKey(customKey);
   if (!apiKey) return null;
   const ai = new GoogleGenAI({ apiKey });
   let lastErr;
-  for (const model of GEMINI_PLANNER_MODELS) {
+  for (const entry of GEMINI_PLANNER_MODELS) {
+    const model = typeof entry === 'string' ? entry : entry.model;
+    const extraConfig = typeof entry === 'string' ? {} : (entry.extraConfig || {});
     try {
       const response = await ai.models.generateContent({
         model,
@@ -1072,7 +1119,8 @@ async function generatePlanWithGemini(promptText) {
         config: {
           responseMimeType: 'application/json',
           responseSchema: PLAN_RESPONSE_SCHEMA,
-          httpOptions: { timeout: 20000 },
+          httpOptions: { timeout: 30000 },
+          ...extraConfig,
         },
       });
       return { plan: JSON.parse(response.text), model };
@@ -1160,7 +1208,17 @@ function buildItinerary(payload = {}) {
         ? []
         : [{ name: `${destination} Regional Kitchen`, cuisine: 'South Indian / Local', area: `${destination} Town`, estimatedCostForGroupINR: 450 * travelers, mustTryDish: 'Signature Thali & Filter Coffee', reason: 'Authentic local flavors at standard menu prices' }],
       recommendedGuides: guideCost > 0 ? [{ name: `${destination} Certified Local Guide`, specialty: 'Heritage & Hidden Trails', languages: 'English, Tamil', estimatedFeeINR: guideCost, reason: 'Curated local storytelling and navigation' }] : [],
-      recommendedFacilities: [],
+      recommendedFacilities: payload.includeFacilities === false
+        ? []
+        : (Array.isArray(payload.selectedFacilities) && payload.selectedFacilities.length > 0
+            ? payload.selectedFacilities
+            : ['Cab & Bike Taxi', 'Downloaded Offline Google Maps', '24/7 AI Companion & Support']
+          ).slice(0, 4).map((facilityName) => ({
+            facilityName,
+            serviceType: /map|support/i.test(facilityName) ? 'Included Free' : 'On-Demand TripNest Service',
+            howItHelps: `Supports smooth local travel and assistance in ${destination}.`,
+            estimatedCostINR: /map|support/i.test(facilityName) ? 0 : 400,
+          })),
       days: dayList,
     },
     targetBudget
@@ -1187,10 +1245,22 @@ function applyOwnVehicleToGeminiPlan(plan, payload = {}) {
   return plan;
 }
 
-app.post('/api/planner/generate', async (req, res) => {
+function getRequestGeminiKey(req) {
+  return String(req.headers['x-gemini-api-key'] || req.body?.apiKey || '').trim();
+}
+
+app.get('/api/planner/status', (_req, res) => {
+  const key = resolveGeminiApiKey();
+  res.json({
+    enabled: Boolean(key),
+    models: GEMINI_PLANNER_MODELS.map((m) => (typeof m === 'string' ? m : m.model)),
+  });
+});
+
+app.post(['/api/planner/generate', '/planner/generate'], async (req, res) => {
   const targetBudget = Number(req.body?.budget || req.body?.budgetINR || req.body?.targetBudgetINR || 15000);
   try {
-    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body));
+    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body), getRequestGeminiKey(req));
     if (geminiResult?.plan) {
       const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
       return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
@@ -1205,7 +1275,7 @@ app.post('/api/planner/generate', async (req, res) => {
 app.post('/api/plan-trip', async (req, res) => {
   const targetBudget = Number(req.body?.budget || req.body?.budgetINR || req.body?.targetBudgetINR || 15000);
   try {
-    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body));
+    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body), getRequestGeminiKey(req));
     if (geminiResult?.plan) {
       const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
       return res.json({ success: true, plan, source: `${geminiResult.model}-server` });
@@ -1229,7 +1299,7 @@ ${JSON.stringify(currentPlan, null, 2)}
 User refinement instruction: "${instruction}"
 
 Return the complete updated itinerary JSON matching the exact schema, preserving unaffected days/places while applying the user's changes accurately. Always recalculate totalEstimatedCostINR and item costs using real-world Indian market rates in INR without artificially capping to the user's target budget.`;
-    const geminiResult = await generatePlanWithGemini(refinePrompt);
+    const geminiResult = await generatePlanWithGemini(refinePrompt, getRequestGeminiKey(req));
     if (geminiResult?.plan) {
       const plan = attachBudgetAssessment(geminiResult.plan, targetBudget);
       return res.json({ success: true, plan, source: `${geminiResult.model}-server` });
@@ -1258,31 +1328,65 @@ app.post('/api/ai/parse-requirements', (req, res) => {
 app.post('/api/ai/generate-itinerary', async (req, res) => {
   const targetBudget = Number(req.body?.budget || req.body?.budgetINR || 15000);
   try {
-    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body));
+    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body), getRequestGeminiKey(req));
     if (geminiResult?.plan) {
-      const plan = attachBudgetAssessment(geminiResult.plan, targetBudget);
-      return res.json({ success: true, itinerary: plan, plan });
+      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
+      return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
     }
   } catch (err) {
     console.warn('Gemini /api/ai/generate-itinerary fallback:', err.message);
   }
   const fallback = buildItinerary(req.body);
-  res.json({ success: true, itinerary: fallback, plan: fallback });
+  res.json({ success: true, itinerary: fallback, plan: fallback, source: 'realistic-fallback-server' });
 });
 
 app.post('/api/ai/refine-itinerary', async (req, res) => {
-  const current = req.body?.itinerary || req.body || {};
+  const current = req.body?.itinerary || req.body?.currentPlan || req.body || {};
+  const instruction = String(req.body?.instruction || req.body?.prompt || '').trim();
   const targetBudget = Number(current.targetBudgetINR || current.budgetINR || 15000);
+  if (instruction) {
+    try {
+      const refinePrompt = `You are updating an existing TripNest travel itinerary based on the user's request.\nCurrent itinerary JSON:\n${JSON.stringify(current, null, 2)}\n\nUser refinement instruction: "${instruction}"\n\nReturn the complete updated itinerary JSON matching the exact schema.`;
+      const geminiResult = await generatePlanWithGemini(refinePrompt, getRequestGeminiKey(req));
+      if (geminiResult?.plan) {
+        const plan = attachBudgetAssessment(geminiResult.plan, targetBudget);
+        return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
+      }
+    } catch (err) {
+      console.warn('Gemini /api/ai/refine-itinerary fallback:', err.message);
+    }
+  }
   const fallback = buildItinerary({ ...current, budget: targetBudget });
-  res.json({ success: true, itinerary: fallback, plan: fallback });
+  res.json({ success: true, itinerary: fallback, plan: fallback, source: 'realistic-fallback-server' });
 });
 
-app.post('/api/chat/send', (req, res) => {
+app.post(['/api/chat/send', '/chat/send'], async (req, res) => {
   const { message, session_id } = req.body || {};
   const sessionId = session_id || `chat-${Date.now()}`;
   const list = chatHistory.get(sessionId) || [];
   list.push({ role: 'user', content: message, createdAt: new Date().toISOString() });
-  const reply = `Vanakkam! Here's a quick Tamil Nadu travel tip for "${String(message || '').slice(0, 60)}": You can book verified cabs, hotels, and guides across all 38 districts, and reach TTDC 24/7 support at 1800-425-31111 (Police: 100, Ambulance: 108).`;
+  let reply = `Vanakkam! Here's a quick Tamil Nadu travel tip for "${String(message || '').slice(0, 60)}": You can book verified cabs, hotels, and guides across all 38 districts, and reach TTDC 24/7 support at 1800-425-31111 (Police: 100, Ambulance: 108).`;
+  const apiKey = resolveGeminiApiKey(getRequestGeminiKey(req));
+  if (apiKey && message) {
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      for (const entry of GEMINI_PLANNER_MODELS.slice(0, 3)) {
+        const model = typeof entry === 'string' ? entry : entry.model;
+        const extraConfig = typeof entry === 'string' ? {} : (entry.extraConfig || {});
+        try {
+          const r = await ai.models.generateContent({
+            model,
+            contents: `You are TripNest's concise 24/7 Tamil Nadu & India Travel Companion (keep reply under 120 words, helpful, accurate; include TTDC Helpline 1800-425-31111 / Police 100 / Ambulance 108 only if emergency-related).\nUser question: ${String(message)}`,
+            config: { httpOptions: { timeout: 15000 }, ...extraConfig },
+          });
+          if (r?.text?.trim()) {
+            reply = r.text.trim();
+            break;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
   list.push({ role: 'assistant', content: reply, createdAt: new Date().toISOString() });
   chatHistory.set(sessionId, list);
   res.json({ session_id: sessionId, reply, messages: list });
@@ -2236,6 +2340,15 @@ app.get('/api/geocode/reverse', async (req, res) => {
   } catch {}
   res.json({ name: `Pinned (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
 });
+
+// Serve built frontend static files in production or when dist exists
+const distDir = path.join(ROOT_DIR, 'dist');
+if (fs.existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir));
+  app.get(/^(?!\/api(?:\/|$)|\/socket\.io(?:\/|$)).*/, (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
 
 server.listen(PORT, () => {
   console.log(`TripNest backend running on http://localhost:${PORT}`);
