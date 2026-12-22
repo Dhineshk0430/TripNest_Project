@@ -1108,8 +1108,11 @@ async function generatePlanWithGemini(promptText, customKey = '') {
   const apiKey = resolveGeminiApiKey(customKey);
   if (!apiKey) return null;
   const ai = new GoogleGenAI({ apiKey });
+  const perModelTimeout = process.env.VERCEL ? 12000 : 20000;
+  const startedAt = Date.now();
   let lastErr;
   for (const entry of GEMINI_PLANNER_MODELS) {
+    if (Date.now() - startedAt > 25000) break;
     const model = typeof entry === 'string' ? entry : entry.model;
     const extraConfig = typeof entry === 'string' ? {} : (entry.extraConfig || {});
     try {
@@ -1119,7 +1122,7 @@ async function generatePlanWithGemini(promptText, customKey = '') {
         config: {
           responseMimeType: 'application/json',
           responseSchema: PLAN_RESPONSE_SCHEMA,
-          httpOptions: { timeout: 30000 },
+          httpOptions: { timeout: perModelTimeout },
           ...extraConfig,
         },
       });
@@ -1128,7 +1131,7 @@ async function generatePlanWithGemini(promptText, customKey = '') {
       lastErr = err;
     }
   }
-  throw lastErr;
+  throw lastErr || new Error('Gemini planner timeout');
 }
 
 function buildItinerary(payload = {}) {
@@ -2341,15 +2344,20 @@ app.get('/api/geocode/reverse', async (req, res) => {
   res.json({ name: `Pinned (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
 });
 
-// Serve built frontend static files in production or when dist exists
+// Serve built frontend static files in production or when dist exists (outside Vercel serverless)
 const distDir = path.join(ROOT_DIR, 'dist');
-if (fs.existsSync(path.join(distDir, 'index.html'))) {
+if (!process.env.VERCEL && fs.existsSync(path.join(distDir, 'index.html'))) {
   app.use(express.static(distDir));
   app.get(/^(?!\/api(?:\/|$)|\/socket\.io(?:\/|$)).*/, (_req, res) => {
     res.sendFile(path.join(distDir, 'index.html'));
   });
 }
 
-server.listen(PORT, () => {
-  console.log(`TripNest backend running on http://localhost:${PORT}`);
-});
+if (!process.env.VERCEL) {
+  server.listen(PORT, () => {
+    console.log(`TripNest backend running on http://localhost:${PORT}`);
+  });
+}
+
+export { app };
+export default app;
