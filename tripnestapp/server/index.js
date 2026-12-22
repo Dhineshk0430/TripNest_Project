@@ -1734,6 +1734,7 @@ app.get('/api/support/emergency-contacts', (_req, res) => {
   res.json({
     contacts: [
       { name: 'TTDC 24/7 Tourist Support', phone: '1800-425-31111', type: 'Toll-Free Helpline', icon: 'Headphones' },
+      { name: 'TripNest Priority Support WhatsApp', phone: '+91 93457 25198', type: 'Instant Chat Help', icon: 'MessageSquare' },
       { name: 'Tamil Nadu Police', phone: '100', type: 'Emergency', icon: 'Shield' },
       { name: 'Medical Ambulance', phone: '108', type: 'Emergency', icon: 'HeartPulse' },
     ],
