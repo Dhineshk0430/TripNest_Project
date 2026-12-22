@@ -1,0 +1,2242 @@
+import 'dotenv/config';
+import http from 'node:http';
+import express from 'express';
+import cors from 'cors';
+import jwt from 'jsonwebtoken';
+import { Server as SocketIOServer } from 'socket.io';
+import { GoogleGenAI, Type } from '@google/genai';
+
+const PORT = Number(process.env.PORT || 5000);
+const JWT_SECRET = process.env.JWT_SECRET || 'tripnest_jwt_secret_key_tamizhnadu_travel_2026';
+
+const app = express();
+const server = http.createServer(app);
+const io = new SocketIOServer(server, {
+  cors: { origin: '*', methods: ['GET', 'POST', 'PUT', 'DELETE'] },
+});
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+// --- Seeded Users & Partners ---
+const users = [
+  {
+    id: 'usr-demo-companion',
+    name: 'Travel Companion Demo',
+    email: 'demo@travel.app',
+    password: 'demo1234',
+    phone: '+91 98840 12345',
+    role: 'CUSTOMER',
+    avatar: '/images/avatars/alex.jpg',
+    homeCity: 'Chennai, Tamil Nadu',
+    preferredLanguage: 'English',
+    travelInterests: ['Heritage & Forts', 'Local Street Food', 'Photography', 'Beaches'],
+    preferredBudget: 'Moderate',
+    preferredTransport: 'Sedan / Mini Cab',
+    dietaryPreferences: 'Vegetarian Friendly',
+    joinedDate: 'November 2026',
+    bio: 'Travel Companion Demo user exploring Tamil Nadu with AI planning and wallet.',
+  },
+  {
+    id: 'usr-cust-01',
+    name: 'Alex Morgan',
+    email: 'alex@tripnest.com',
+    password: 'tripnest123',
+    phone: '+91 98765 43210',
+    role: 'CUSTOMER',
+    avatar: '/images/avatars/alex.jpg',
+    homeCity: 'Chennai, Tamil Nadu',
+    preferredLanguage: 'English',
+    travelInterests: ['Heritage & Forts', 'Local Street Food', 'Photography', 'Nature Treks'],
+    preferredBudget: 'Moderate',
+    preferredTransport: 'Sedan / Mini Cab',
+    dietaryPreferences: 'Vegetarian Friendly',
+    joinedDate: 'January 2025',
+    bio: 'Passionate travel enthusiast and food explorer across Tamil Nadu.',
+  },
+  {
+    id: 'usr-cust-02',
+    name: 'Priya Sundaram',
+    email: 'priya.sundaram@tripnest.com',
+    password: 'tripnest123',
+    phone: '+91 98401 23456',
+    role: 'CUSTOMER',
+    avatar: '/images/avatars/priya.jpg',
+    homeCity: 'Madurai, Tamil Nadu',
+    preferredLanguage: 'Tamil',
+    travelInterests: ['Temple Trails', 'Spiritual Walks', 'Classical Music'],
+    preferredBudget: 'Luxury',
+    preferredTransport: 'Prime Sedan',
+    dietaryPreferences: 'Pure Vegetarian',
+    joinedDate: 'February 2025',
+    bio: 'Heritage and spiritual traveler exploring Tamil Nadu temples.',
+  },
+  {
+    id: 'usr-admin-01',
+    name: 'TripNest Master Admin',
+    email: 'admin@tripnest.com',
+    password: 'adminpassword123',
+    phone: '+91 99000 11223',
+    role: 'ADMIN',
+    avatar: '/images/avatars/admin.jpg',
+    homeCity: 'Chennai, Tamil Nadu',
+    joinedDate: 'January 2024',
+    bio: 'TripNest Core Operations & Marketplace Administrator.',
+  },
+  {
+    id: 'usr-part-bike',
+    name: 'Karthik Raja',
+    email: 'chennai.bike@tripnest.com',
+    password: 'partner123',
+    phone: '+91 94441 22334',
+    role: 'PARTNER',
+    avatar: '/images/avatars/karthik.jpg',
+    homeCity: 'Chennai, Tamil Nadu',
+    partnerId: 'part-bike-chn-01',
+  },
+  {
+    id: 'usr-part-cab',
+    name: 'Madurai Royal Cabs',
+    email: 'madurai.cabs@tripnest.com',
+    password: 'partner123',
+    phone: '+91 94430 11223',
+    role: 'PARTNER',
+    avatar: '/images/avatars/karthik.jpg',
+    homeCity: 'Madurai, Tamil Nadu',
+    partnerId: 'part-cab-mdu-01',
+  },
+  {
+    id: 'usr-part-hotel',
+    name: 'Vikram Sundaram',
+    email: 'taj.chennai@tripnest.com',
+    password: 'partner123',
+    phone: '+91 98840 55667',
+    role: 'PARTNER',
+    avatar: '/images/avatars/vikram.jpg',
+    homeCity: 'Chennai, Tamil Nadu',
+    partnerId: 'part-htl-chn-01',
+  },
+  {
+    id: 'usr-part-rest',
+    name: 'S. Murugesan',
+    email: 'murugan.idli@tripnest.com',
+    password: 'partner123',
+    phone: '+91 97910 88990',
+    role: 'PARTNER',
+    avatar: '/images/avatars/murugesan.jpg',
+    homeCity: 'Chennai, Tamil Nadu',
+    partnerId: 'part-rest-chn-01',
+  },
+  {
+    id: 'usr-part-guide',
+    name: 'M. Pandian',
+    email: 'murugan.guide@tripnest.com',
+    password: 'partner123',
+    phone: '+91 98421 77665',
+    role: 'PARTNER',
+    avatar: '/images/avatars/pandian.jpg',
+    homeCity: 'Madurai, Tamil Nadu',
+    partnerId: 'part-gd-mdu-01',
+  },
+];
+
+const partners = [
+  {
+    id: 'part-bike-chn-01',
+    userId: 'usr-part-bike',
+    fullName: 'Karthik Raja',
+    businessName: 'Chennai Swift Bike Taxi Services',
+    partnerCategory: 'BIKE_TAXI',
+    district: 'chennai',
+    city: 'Chennai Central',
+    phone: '+91 94441 22334',
+    verificationStatus: 'VERIFIED',
+    isAvailable: true,
+    todayEarnings: 840,
+    totalEarnings: 15600,
+    rating: 4.8,
+  },
+  {
+    id: 'part-cab-mdu-01',
+    userId: 'usr-part-cab',
+    fullName: 'Madurai Royal Cabs',
+    businessName: 'Madurai Meenakshi Royal Cabs',
+    partnerCategory: 'CAB_OPERATOR',
+    district: 'madurai',
+    city: 'Madurai Central',
+    phone: '+91 94430 11223',
+    verificationStatus: 'VERIFIED',
+    isAvailable: true,
+    todayEarnings: 2400,
+    totalEarnings: 42800,
+    rating: 4.9,
+  },
+  {
+    id: 'part-htl-chn-01',
+    userId: 'usr-part-hotel',
+    fullName: 'Vikram Sundaram',
+    businessName: 'Taj Connemara Hospitality Partner',
+    partnerCategory: 'HOTEL',
+    district: 'chennai',
+    city: 'Chennai Central',
+    phone: '+91 98840 55667',
+    verificationStatus: 'VERIFIED',
+    isAvailable: true,
+    todayEarnings: 28500,
+    totalEarnings: 214000,
+    rating: 4.9,
+  },
+  {
+    id: 'part-rest-chn-01',
+    userId: 'usr-part-rest',
+    fullName: 'S. Murugesan',
+    businessName: 'Murugan Idli Shop Partner',
+    partnerCategory: 'RESTAURANT',
+    district: 'chennai',
+    city: 'Chennai Central',
+    phone: '+91 97910 88990',
+    verificationStatus: 'VERIFIED',
+    isAvailable: true,
+    todayEarnings: 4200,
+    totalEarnings: 48900,
+    rating: 4.7,
+  },
+  {
+    id: 'part-gd-mdu-01',
+    userId: 'usr-part-guide',
+    fullName: 'M. Pandian',
+    businessName: 'Meenakshi Temple Scholars & Cultural Walks',
+    partnerCategory: 'LOCAL_GUIDE',
+    district: 'madurai',
+    city: 'Madurai Heritage Zone',
+    phone: '+91 98421 77665',
+    verificationStatus: 'VERIFIED',
+    isAvailable: true,
+    todayEarnings: 2500,
+    totalEarnings: 31200,
+    rating: 4.9,
+  },
+];
+
+const bookings = [
+  {
+    id: 'bk-seed-1',
+    bookingReference: 'TN-BIKE-1001',
+    userId: 'usr-cust-01',
+    customerName: 'Alex Morgan',
+    user: { name: 'Alex Morgan', phone: '+91 98765 43210' },
+    partnerId: 'part-bike-chn-01',
+    partner: { id: 'part-bike-chn-01', businessName: 'Chennai Swift Bike Taxi Services', partnerCategory: 'BIKE_TAXI' },
+    orderType: 'BIKE',
+    title: 'Bike Taxi — Chennai Central to Mylapore',
+    pickupAddress: 'Chennai Central Railway Station',
+    destinationAddress: 'Kapaleeshwarar Temple, Mylapore',
+    scheduledDate: new Date().toISOString().split('T')[0],
+    district: 'chennai',
+    city: 'Chennai',
+    status: 'PENDING_ACCEPTANCE',
+    amount: 140,
+    totalAmount: 140,
+    commissionRate: 10,
+    commissionAmount: 14,
+    partnerNetPayout: 126,
+    partnerPayoutAmount: 126,
+    payoutCredited: false,
+    createdAt: new Date(Date.now() - 3600_000).toISOString(),
+  },
+  {
+    id: 'bk-seed-2',
+    bookingReference: 'TN-HTL-1002',
+    userId: 'usr-cust-01',
+    customerName: 'Alex Morgan',
+    user: { name: 'Alex Morgan', phone: '+91 98765 43210' },
+    partnerId: 'part-htl-chn-01',
+    partner: { id: 'part-htl-chn-01', businessName: 'Taj Connemara Hospitality Partner', partnerCategory: 'HOTEL' },
+    orderType: 'HOTEL',
+    title: 'Taj Connemara Heritage Suite (1 Night)',
+    scheduledDate: new Date().toISOString().split('T')[0],
+    district: 'chennai',
+    city: 'Chennai',
+    status: 'ACCEPTED',
+    amount: 8500,
+    totalAmount: 8500,
+    commissionRate: 15,
+    commissionAmount: 1275,
+    partnerNetPayout: 7225,
+    partnerPayoutAmount: 7225,
+    payoutCredited: true,
+    createdAt: new Date(Date.now() - 86400_000).toISOString(),
+  },
+  {
+    id: 'bk-seed-3',
+    bookingReference: 'TN-GD-1003',
+    userId: 'usr-cust-02',
+    customerName: 'Priya Sundaram',
+    user: { name: 'Priya Sundaram', phone: '+91 98401 23456' },
+    partnerId: 'part-gd-mdu-01',
+    partner: { id: 'part-gd-mdu-01', businessName: 'Meenakshi Temple Scholars & Cultural Walks', partnerCategory: 'LOCAL_GUIDE' },
+    orderType: 'GUIDE',
+    title: 'Meenakshi Amman Temple Heritage Walk',
+    scheduledDate: new Date(Date.now() - 86400_000).toISOString().split('T')[0],
+    district: 'madurai',
+    city: 'Madurai',
+    status: 'COMPLETED',
+    amount: 1500,
+    totalAmount: 1500,
+    commissionRate: 8,
+    commissionAmount: 120,
+    partnerNetPayout: 1380,
+    partnerPayoutAmount: 1380,
+    payoutCredited: true,
+    createdAt: new Date(Date.now() - 172800_000).toISOString(),
+  },
+];
+
+const wallets = new Map([
+  ['usr-demo-companion', { balance: 5000, currency: 'INR', transactions: [{ id: 'tx-welcome-demo', type: 'CREDIT', amount: 5000, title: 'Welcome Companion Credits', description: 'Complimentary demo wallet balance', createdAt: new Date().toISOString() }] }],
+  ['usr-cust-01', { balance: 5000, currency: 'INR', transactions: [{ id: 'tx-welcome-alex', type: 'CREDIT', amount: 5000, title: 'Welcome Credits', description: 'Initial wallet credit', createdAt: new Date().toISOString() }] }],
+  ['usr-cust-02', { balance: 5000, currency: 'INR', transactions: [{ id: 'tx-welcome-priya', type: 'CREDIT', amount: 5000, title: 'Welcome Credits', description: 'Initial wallet credit', createdAt: new Date().toISOString() }] }],
+]);
+
+let commissionRates = {
+  BIKE: Number(process.env.COMMISSION_BIKE || 10),
+  CAB: Number(process.env.COMMISSION_CAB || 12),
+  OUTSTATION: Number(process.env.COMMISSION_OUTSTATION || 14),
+  HOTEL: Number(process.env.COMMISSION_HOTEL || 15),
+  RESTAURANT_DINE_IN: Number(process.env.COMMISSION_RESTAURANT || 10),
+  RESTAURANT_DELIVERY: Number(process.env.COMMISSION_RESTAURANT || 12),
+  GUIDE: Number(process.env.COMMISSION_GUIDE || 8),
+};
+
+const chatHistory = new Map();
+const supportTickets = [];
+const auditLogs = [
+  {
+    id: 'audit-1',
+    action: 'SYSTEM_INITIALIZED',
+    actor: 'System',
+    details: 'TripNest 2.0 marketplace backend started',
+    timestamp: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+  },
+];
+
+function sanitizeUser(u) {
+  const { password: _p, partnerId, ...rest } = u;
+  const partner = partnerId ? partners.find((p) => p.id === partnerId) || null : null;
+  return partner ? { ...rest, partner } : rest;
+}
+
+function signToken(u) {
+  return jwt.sign({ id: u.id, email: u.email, role: u.role, partnerId: u.partnerId || null }, JWT_SECRET, { expiresIn: '7d' });
+}
+
+function getAuthUser(req) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) return null;
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    return users.find((u) => u.id === payload.id) || null;
+  } catch {
+    return null;
+  }
+}
+
+function addAudit(action, actor, details) {
+  const now = new Date().toISOString();
+  auditLogs.unshift({
+    id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    action,
+    actor,
+    details,
+    timestamp: now,
+    createdAt: now,
+  });
+}
+
+// --- Socket.IO ---
+io.on('connection', (socket) => {
+  socket.on('register_user', (user) => {
+    if (user?.id) socket.join(`user:${user.id}`);
+    if (user?.role) socket.join(`role:${user.role}`);
+    if (user?.partner?.id) socket.join(`partner:${user.partner.id}`);
+  });
+});
+
+// --- Health ---
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'TripNest Backend', timestamp: new Date().toISOString() });
+});
+
+// --- Auth ---
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  const user = users.find((u) => u.email.toLowerCase() === String(email || '').trim().toLowerCase() && u.password === password);
+  if (!user) return res.status(401).json({ error: 'Invalid email or password' });
+  res.json({ token: signToken(user), user: sanitizeUser(user) });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const { name, email, password, phone, homeCity } = req.body || {};
+  if (!email || !password) return res.status(400).json({ error: 'Email and password are required' });
+  const normalizedEmail = String(email).trim().toLowerCase();
+  if (users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+    return res.status(409).json({ error: 'An account with this email already exists' });
+  }
+  const newUser = {
+    id: `usr-${Date.now()}`,
+    name: name || normalizedEmail.split('@')[0],
+    email: normalizedEmail,
+    password,
+    phone: phone || '+91 98765 00000',
+    role: 'CUSTOMER',
+    avatar: '/images/avatars/guest.jpg',
+    homeCity: homeCity || 'Chennai, Tamil Nadu',
+    joinedDate: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+  };
+  users.push(newUser);
+  wallets.set(newUser.id, { balance: 5000, currency: 'INR', transactions: [] });
+  res.status(201).json({ token: signToken(newUser), user: sanitizeUser(newUser) });
+});
+
+app.post('/api/auth/register-partner', (req, res) => {
+  const body = req.body || {};
+  const email = String(body.email || '').trim().toLowerCase();
+  if (!email || !body.password) return res.status(400).json({ error: 'Email and password are required' });
+  if (users.some((u) => u.email.toLowerCase() === email)) {
+    return res.status(409).json({ error: 'An account with this email already exists' });
+  }
+  const partnerId = `part-${Date.now()}`;
+  const partner = {
+    id: partnerId,
+    fullName: body.fullName || body.name || 'Partner',
+    businessName: body.businessName || 'TripNest Partner',
+    partnerCategory: body.partnerCategory || 'CAB_OPERATOR',
+    district: (body.district || 'chennai').toLowerCase(),
+    city: body.city || 'Chennai',
+    phone: body.phone || '+91 98765 00000',
+    verificationStatus: 'PENDING',
+    isAvailable: true,
+    todayEarnings: 0,
+    totalEarnings: 0,
+    rating: 4.8,
+  };
+  const newUser = {
+    id: `usr-part-${Date.now()}`,
+    name: partner.fullName,
+    email,
+    password: body.password,
+    phone: partner.phone,
+    role: 'PARTNER',
+    avatar: '/images/avatars/karthik.jpg',
+    homeCity: `${partner.city}, Tamil Nadu`,
+    partnerId,
+  };
+  partner.userId = newUser.id;
+  partners.push(partner);
+  users.push(newUser);
+  addAudit('PARTNER_REGISTERED', email, `New partner ${partner.businessName} awaiting verification`);
+  res.status(201).json({ token: signToken(newUser), user: sanitizeUser(newUser) });
+});
+
+app.post('/api/auth/send-otp', (req, res) => {
+  const { phone } = req.body || {};
+  res.json({ success: true, message: `OTP sent to ${phone || 'mobile'}. Demo OTP: 123456`, demoOtp: '123456' });
+});
+
+app.post('/api/auth/verify-otp', (req, res) => {
+  const { otp } = req.body || {};
+  if (String(otp) === '123456') {
+    return res.json({ success: true, verified: true, message: 'Mobile number verified!' });
+  }
+  return res.status(400).json({ error: 'Invalid OTP code. Please enter 123456.' });
+});
+
+app.put('/api/auth/profile', (req, res) => {
+  const user = getAuthUser(req) || users[0];
+  Object.assign(user, req.body || {});
+  res.json({ user: sanitizeUser(user) });
+});
+
+// --- Bookings ---
+app.get('/api/bookings', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.json({ bookings: [] });
+  if (user.role === 'ADMIN') return res.json({ bookings });
+  const scoped = bookings.filter((b) => b.userId === user.id);
+  res.json({ bookings: scoped });
+});
+
+function resolvePartnerCategory(orderType) {
+  const t = String(orderType || 'CAB').toUpperCase();
+  if (t.includes('BIKE')) return 'BIKE_TAXI';
+  if (t.includes('OUTSTATION')) return 'OUTSTATION_OPERATOR';
+  if (t.includes('CAB')) return 'CAB_OPERATOR';
+  if (t.includes('HOTEL')) return 'HOTEL';
+  if (t.includes('RESTAURANT') || t.includes('FOOD')) return 'RESTAURANT';
+  if (t.includes('GUIDE')) return 'LOCAL_GUIDE';
+  return 'CAB_OPERATOR';
+}
+
+function getCommissionPercent(orderType) {
+  const t = String(orderType || 'CAB').toUpperCase();
+  if (commissionRates[t] != null) return Number(commissionRates[t]);
+  if (t.includes('BIKE')) return Number(commissionRates.BIKE || 10);
+  if (t.includes('CAB')) return Number(commissionRates.CAB || 12);
+  if (t.includes('HOTEL')) return Number(commissionRates.HOTEL || 15);
+  if (t.includes('GUIDE')) return Number(commissionRates.GUIDE || 8);
+  return 12;
+}
+
+app.post('/api/bookings', (req, res) => {
+  const user = getAuthUser(req) || users[0];
+  const body = req.body || {};
+  const category = (body.orderType || body.type || 'CAB').toUpperCase();
+  const district = String(body.district || 'chennai').toLowerCase();
+  const targetPartnerCat = resolvePartnerCategory(category);
+  const matchedPartner =
+    partners.find((p) => p.id === body.partnerId) ||
+    partners.find((p) => p.verificationStatus === 'VERIFIED' && p.partnerCategory === targetPartnerCat && p.district === district) ||
+    partners.find((p) => p.verificationStatus === 'VERIFIED' && p.partnerCategory === targetPartnerCat) ||
+    partners.find((p) => p.verificationStatus === 'VERIFIED') ||
+    partners[0];
+
+  const amount = Number(body.amount || body.totalAmount || body.baseAmount || 500);
+  const commissionRate = getCommissionPercent(category);
+  const commissionAmount = Math.round((amount * commissionRate) / 100);
+  const partnerNetPayout = Math.max(0, amount - commissionAmount);
+
+  const booking = {
+    id: `bk-${Date.now()}`,
+    bookingReference: `TN-${category.slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`,
+    userId: user.id,
+    customerName: user.name,
+    user: { name: user.name, phone: user.phone || '+91 98765 00000' },
+    partnerId: matchedPartner?.id || null,
+    partner: matchedPartner
+      ? { id: matchedPartner.id, businessName: matchedPartner.businessName, partnerCategory: matchedPartner.partnerCategory }
+      : null,
+    providerName: matchedPartner?.businessName || body.providerName || 'TripNest Partner',
+    orderType: category,
+    title: body.title || `${category} Booking`,
+    pickupAddress: body.pickupAddress || body.pickup || null,
+    destinationAddress: body.destinationAddress || body.destination || null,
+    scheduledDate: body.scheduledDate || body.date || new Date().toISOString().split('T')[0],
+    district,
+    city: body.city || 'Chennai',
+    status: 'PENDING_ACCEPTANCE',
+    amount,
+    totalAmount: amount,
+    commissionRate,
+    commissionAmount,
+    partnerNetPayout,
+    partnerPayoutAmount: partnerNetPayout,
+    payoutCredited: false,
+    details: body,
+    createdAt: new Date().toISOString(),
+  };
+  bookings.unshift(booking);
+  addAudit('BOOKING_CREATED', user.email, `Dispatched ${booking.bookingReference} (${booking.title}) to ${booking.providerName} (Comm: ${commissionRate}% = ₹${commissionAmount})`);
+  io.emit('new_order_received', booking);
+  io.emit('new_incoming_request', booking);
+  res.status(201).json({ booking });
+});
+
+app.post('/api/bookings/:id/cancel', (req, res) => {
+  const booking = bookings.find((b) => b.id === req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Booking not found' });
+  booking.status = 'CANCELLED';
+  booking.cancellationReason = req.body?.reason || 'Cancelled by customer';
+  io.emit('booking_status_changed', booking);
+  res.json({ booking });
+});
+
+app.post('/api/bookings/:id/review', (req, res) => {
+  const booking = bookings.find((b) => b.id === req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Booking not found' });
+  booking.review = { rating: Number(req.body?.rating || 5), comment: req.body?.comment || '' };
+  res.json({ booking });
+});
+
+// --- Wallet ---
+function getOrInitWallet(userId) {
+  if (!wallets.has(userId)) {
+    wallets.set(userId, {
+      balance: 5000,
+      currency: 'INR',
+      transactions: [{ id: `tx-${Date.now()}`, type: 'CREDIT', amount: 5000, title: 'Welcome Companion Credits', description: 'Complimentary demo wallet balance', createdAt: new Date().toISOString() }],
+    });
+  }
+  return wallets.get(userId);
+}
+
+app.get('/api/wallet', (req, res) => {
+  const user = getAuthUser(req) || users[0];
+  const wallet = getOrInitWallet(user.id);
+  const totalCredited = wallet.transactions.filter((t) => t.type === 'CREDIT').reduce((s, t) => s + t.amount, 0);
+  const totalDebited = wallet.transactions.filter((t) => t.type === 'DEBIT').reduce((s, t) => s + t.amount, 0);
+  res.json({
+    success: true,
+    wallet: { balance: wallet.balance, currency: wallet.currency },
+    stats: {
+      totalCredited,
+      totalDebited,
+      tripsCount: 2,
+      bookingsCount: bookings.filter((b) => b.userId === user.id).length,
+      loyaltyTier: 'Gold Explorer',
+    },
+    transactions: wallet.transactions,
+  });
+});
+
+app.post('/api/wallet/topup', (req, res) => {
+  const user = getAuthUser(req) || users[0];
+  const wallet = getOrInitWallet(user.id);
+  const amount = Math.max(1, Number(req.body?.amount || 1000));
+  wallet.balance += amount;
+  const transaction = {
+    id: `tx-${Date.now()}`,
+    type: 'CREDIT',
+    amount,
+    title: `Wallet Top-Up (${req.body?.method || 'UPI Instant'})`,
+    description: `Loaded ₹${amount.toLocaleString()} to TripNest Wallet`,
+    createdAt: new Date().toISOString(),
+  };
+  wallet.transactions.unshift(transaction);
+  res.json({ success: true, wallet: { balance: wallet.balance, currency: wallet.currency }, transaction, message: `Loaded ₹${amount.toLocaleString()} to wallet!` });
+});
+
+// --- AI & Planner (Realistic Cost + Gemini API) ---
+const PLAN_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    tripTitle: { type: Type.STRING },
+    destination: { type: Type.STRING },
+    startLocation: { type: Type.STRING },
+    totalEstimatedCostINR: { type: Type.NUMBER },
+    summary: { type: Type.STRING },
+    weatherAndTravelTip: { type: Type.STRING },
+    recommendedRestaurants: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          cuisine: { type: Type.STRING },
+          area: { type: Type.STRING },
+          estimatedCostForGroupINR: { type: Type.NUMBER },
+          mustTryDish: { type: Type.STRING },
+          reason: { type: Type.STRING },
+        },
+        required: ['name', 'cuisine', 'area', 'estimatedCostForGroupINR'],
+      },
+    },
+    recommendedStays: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          stayType: { type: Type.STRING },
+          area: { type: Type.STRING },
+          pricePerNightINR: { type: Type.NUMBER },
+          highlights: { type: Type.STRING },
+        },
+        required: ['name', 'stayType', 'area', 'pricePerNightINR'],
+      },
+    },
+    recommendedGuides: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          specialty: { type: Type.STRING },
+          languages: { type: Type.STRING },
+          estimatedFeeINR: { type: Type.NUMBER },
+          reason: { type: Type.STRING },
+        },
+        required: ['name', 'specialty', 'languages', 'estimatedFeeINR'],
+      },
+    },
+    recommendedFacilities: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          facilityName: { type: Type.STRING },
+          serviceType: { type: Type.STRING },
+          howItHelps: { type: Type.STRING },
+          estimatedCostINR: { type: Type.NUMBER },
+        },
+        required: ['facilityName', 'serviceType', 'howItHelps', 'estimatedCostINR'],
+      },
+    },
+    recommendedTransportPlan: {
+      type: Type.OBJECT,
+      properties: {
+        modeCategory: { type: Type.STRING },
+        selectedMode: { type: Type.STRING },
+        outboundSummary: { type: Type.STRING },
+        localTransitTip: { type: Type.STRING },
+        estimatedTransportCostINR: { type: Type.NUMBER },
+        suggestedOptions: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING },
+              timing: { type: Type.STRING },
+              details: { type: Type.STRING },
+              estimatedCostINR: { type: Type.NUMBER },
+            },
+            required: ['name', 'timing', 'details', 'estimatedCostINR'],
+          },
+        },
+      },
+    },
+    days: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          dayNumber: { type: Type.INTEGER },
+          theme: { type: Type.STRING },
+          activities: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                timeSlot: { type: Type.STRING },
+                placeName: { type: Type.STRING },
+                category: { type: Type.STRING },
+                description: { type: Type.STRING },
+                estimatedCostINR: { type: Type.NUMBER },
+              },
+              required: ['timeSlot', 'placeName', 'description', 'estimatedCostINR'],
+            },
+          },
+        },
+        required: ['dayNumber', 'theme', 'activities'],
+      },
+    },
+  },
+  required: ['tripTitle', 'totalEstimatedCostINR', 'days'],
+};
+
+const GEMINI_PLANNER_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+
+const CITY_COORDS = {
+  'chennai international airport': [12.9941, 80.1709],
+  'chennai airport': [12.9941, 80.1709],
+  '(maa)': [12.9941, 80.1709],
+  chennai: [13.0827, 80.2707],
+  meenambakkam: [12.9941, 80.1709],
+  kapaleeshwarar: [13.0334, 80.2699],
+  mylapore: [13.0339, 80.2687],
+  marina: [13.05, 80.2824],
+  tambaram: [12.9249, 80.12],
+  egmore: [13.0788, 80.2608],
+  ooty: [11.4102, 76.695],
+  nilgiris: [11.4102, 76.695],
+  coonoor: [11.353, 76.7959],
+  munnar: [10.0889, 77.0595],
+  madurai: [9.9252, 78.1198],
+  meenakshi: [9.9195, 78.1193],
+  kodaikanal: [10.2381, 77.4892],
+  rameswaram: [9.2876, 79.3129],
+  ramanathapuram: [9.3639, 78.8395],
+  dhanushkodi: [9.1764, 79.4144],
+  kanyakumari: [8.0883, 77.5385],
+  kanniyakumari: [8.0883, 77.5385],
+  tiruchendur: [8.4966, 78.1278],
+  thoothukudi: [8.7642, 78.1348],
+  tuticorin: [8.7642, 78.1348],
+  tirunelveli: [8.7139, 77.7567],
+  coimbatore: [11.0168, 76.9558],
+  adiyogi: [10.976, 76.736],
+  pollachi: [10.658, 77.008],
+  valparai: [10.3269, 76.951],
+  thanjavur: [10.787, 79.1378],
+  brihadeeswarar: [10.7826, 79.1314],
+  trichy: [10.7905, 78.7047],
+  tiruchirappalli: [10.7905, 78.7047],
+  srirangam: [10.8624, 78.69],
+  mahabalipuram: [12.6208, 80.1945],
+  mamallapuram: [12.6208, 80.1945],
+  chengalpattu: [12.6841, 79.9836],
+  kanchipuram: [12.8342, 79.7036],
+  kancheepuram: [12.8342, 79.7036],
+  tiruvannamalai: [12.2319, 79.0668],
+  thiruvannamalai: [12.2319, 79.0668],
+  arunachaleswarar: [12.2319, 79.0668],
+  annamalaiyar: [12.2319, 79.0668],
+  ramana: [12.224, 79.0568],
+  kumbakonam: [10.9602, 79.3845],
+  chidambaram: [11.3992, 79.6936],
+  pichavaram: [11.4226, 79.7748],
+  velankanni: [10.6819, 79.8437],
+  nagapattinam: [10.7672, 79.8449],
+  courtallam: [8.9324, 77.2747],
+  tenkasi: [8.9585, 77.3156],
+  chettinad: [10.066, 78.78],
+  karaikudi: [10.066, 78.78],
+  sivaganga: [9.8433, 78.4809],
+  hogenakkal: [12.1182, 77.7779],
+  dharmapuri: [12.1211, 78.1582],
+  pondicherry: [11.9416, 79.8083],
+  puducherry: [11.9416, 79.8083],
+  yercaud: [11.7753, 78.2093],
+  salem: [11.6643, 78.146],
+  erode: [11.341, 77.7172],
+  tiruppur: [11.1085, 77.3411],
+  theni: [10.0104, 77.4768],
+  dindigul: [10.3624, 77.9695],
+  vellore: [12.9165, 79.1325],
+  yelagiri: [12.5856, 78.6341],
+  krishnagiri: [12.5186, 78.2137],
+  karur: [10.9601, 78.0766],
+  namakkal: [11.2189, 78.1674],
+  pudukkottai: [10.3797, 78.8208],
+  ariyalur: [11.14, 79.0786],
+  viluppuram: [11.9401, 79.4861],
+  gingee: [12.253, 79.417],
+  cuddalore: [11.748, 79.7714],
+  tiruvallur: [13.1438, 79.9089],
+  tiruvarur: [10.7725, 79.6368],
+  virudhunagar: [9.568, 77.9624],
+  goa: [15.2993, 74.124],
+  coorg: [12.3375, 75.8069],
+  bengaluru: [12.9716, 77.5946],
+  bangalore: [12.9716, 77.5946],
+  kochi: [9.9312, 76.2673],
+  trivandrum: [8.5241, 76.9366],
+  jaipur: [26.9124, 75.7873],
+  ladakh: [34.1526, 77.5771],
+  varanasi: [25.3176, 82.9739],
+};
+
+const DIRECT_AIRPORT_CITIES = {
+  chennai: { code: 'MAA', name: 'Chennai International Airport (MAA)' },
+  meenambakkam: { code: 'MAA', name: 'Chennai International Airport (MAA)' },
+  coimbatore: { code: 'CJB', name: 'Coimbatore International Airport (CJB)' },
+  madurai: { code: 'IXM', name: 'Madurai International Airport (IXM)' },
+  trichy: { code: 'TRZ', name: 'Tiruchirappalli International Airport (TRZ)' },
+  tiruchirappalli: { code: 'TRZ', name: 'Tiruchirappalli International Airport (TRZ)' },
+  tuticorin: { code: 'TCR', name: 'Tuticorin / Thoothukudi Airport (TCR)' },
+  thoothukudi: { code: 'TCR', name: 'Tuticorin / Thoothukudi Airport (TCR)' },
+  salem: { code: 'SXV', name: 'Salem Airport (SXV)' },
+  pondicherry: { code: 'PNY', name: 'Puducherry Airport (PNY)' },
+  puducherry: { code: 'PNY', name: 'Puducherry Airport (PNY)' },
+  bengaluru: { code: 'BLR', name: 'Kempegowda International Airport (BLR)' },
+  bangalore: { code: 'BLR', name: 'Kempegowda International Airport (BLR)' },
+  kochi: { code: 'COK', name: 'Cochin International Airport (COK)' },
+  trivandrum: { code: 'TRV', name: 'Thiruvananthapuram Intl Airport (TRV)' },
+  mumbai: { code: 'BOM', name: 'Chhatrapati Shivaji Maharaj Intl (BOM)' },
+  delhi: { code: 'DEL', name: 'Indira Gandhi International (DEL)' },
+  hyderabad: { code: 'HYD', name: 'Rajiv Gandhi International (HYD)' },
+  goa: { code: 'GOX', name: 'Goa Mopa / Dabolim Airport (GOX)' },
+};
+
+const NEAREST_AIRPORT_HINT = {
+  tiruvannamalai: 'Chennai Airport (MAA ~185 km)',
+  thiruvannamalai: 'Chennai Airport (MAA ~185 km)',
+  ooty: 'Coimbatore Airport (CJB ~88 km)',
+  kodaikanal: 'Madurai Airport (IXM ~135 km)',
+  rameswaram: 'Madurai Airport (IXM ~175 km)',
+  kanyakumari: 'Thiruvananthapuram Airport (TRV ~90 km)',
+  thanjavur: 'Trichy Airport (TRZ ~58 km)',
+  mahabalipuram: 'Chennai Airport (MAA ~55 km)',
+  kanchipuram: 'Chennai Airport (MAA ~65 km)',
+  vellore: 'Chennai Airport (MAA ~130 km)',
+  tiruchendur: 'Tuticorin Airport (TCR ~38 km)',
+  tirunelveli: 'Tuticorin Airport (TCR ~42 km)',
+  kumbakonam: 'Trichy Airport (TRZ ~95 km)',
+  chidambaram: 'Puducherry Airport (PNY ~65 km)',
+  yercaud: 'Salem Airport (SXV ~48 km)',
+  courtallam: 'Tuticorin / Madurai Airport (~105–155 km)',
+  chettinad: 'Madurai / Trichy Airport (~85–90 km)',
+  hogenakkal: 'Salem / Bengaluru Airport (~95–135 km)',
+  velankanni: 'Trichy Airport (TRZ ~150 km)',
+};
+
+const NO_DIRECT_RAIL_HUBS = {
+  kodaikanal: 'Kodai Road Station (KQN, ~45 km)',
+  yercaud: 'Salem Junction (SA, ~32 km)',
+  hogenakkal: 'Dharmapuri Station (DPJ, ~46 km)',
+  valparai: 'Pollachi Junction (POY, ~65 km)',
+  yelagiri: 'Jolarpettai Junction (JTJ, ~21 km)',
+  mahabalipuram: 'Chengalpattu Junction (CGL, ~29 km)',
+  courtallam: 'Tenkasi Junction (TSI, ~6 km)',
+  munnar: 'Aluva / Ernakulam Junction (~110 km)',
+};
+
+function findAirportInfo(name) {
+  const key = String(name || '').toLowerCase();
+  for (const [k, info] of Object.entries(DIRECT_AIRPORT_CITIES)) {
+    if (key.includes(k)) return { hasAirport: true, cityKey: k, ...info };
+  }
+  for (const [k, hint] of Object.entries(NEAREST_AIRPORT_HINT)) {
+    if (key.includes(k)) return { hasAirport: false, cityKey: k, nearestHint: hint };
+  }
+  return { hasAirport: false, cityKey: key.split(',')[0].trim() || name, nearestHint: 'nearest regional airport' };
+}
+
+function validateTransportMode(origin, destination, mode = 'bus', distanceKm = 100) {
+  const m = String(mode || 'bus').toLowerCase();
+  const recommendedModes = distanceKm < 25 ? ['cab', 'bike'] : ['train', 'bus', 'cab'];
+
+  if (m === 'flight') {
+    const oAir = findAirportInfo(origin);
+    const dAir = findAirportInfo(destination);
+    if (distanceKm < 110 || (oAir.hasAirport && dAir.hasAirport && oAir.code === dAir.code)) {
+      const recText = distanceKm < 25 ? 'Cab/Car or Bike Taxi' : 'Train, Bus, or Cab/Car';
+      return {
+        available: false,
+        reason: `Flights are not available for this ${distanceKm} km ${distanceKm < 25 ? 'intra-city' : 'short-distance'} route (${origin.split(',')[0]} → ${destination.split(',')[0]}). Please choose ${recText} instead.`,
+        recommendedModes,
+      };
+    }
+    if (!oAir.hasAirport || !dAir.hasAirport) {
+      const missing = !oAir.hasAirport
+        ? `${origin.split(',')[0]} does not have an airport (nearest: ${oAir.nearestHint})`
+        : `${destination.split(',')[0]} does not have an airport (nearest: ${dAir.nearestHint})`;
+      return {
+        available: false,
+        reason: `Flights are not available for ${origin.split(',')[0]} → ${destination.split(',')[0]}: ${missing}. Please choose Train, Bus, or Cab/Car instead.`,
+        recommendedModes,
+      };
+    }
+    return { available: true, originAirport: oAir, destAirport: dAir, recommendedModes: ['flight', 'train', 'bus', 'cab'] };
+  }
+
+  if (m === 'train') {
+    if (distanceKm < 18) {
+      return {
+        available: false,
+        reason: `Short intra-city trip (~${distanceKm} km): Intercity express trains are not needed. Use Local Cab, Bike Taxi, or Metro/Suburban instead.`,
+        recommendedModes: ['cab', 'bike'],
+      };
+    }
+    const ol = String(origin || '').toLowerCase();
+    const dl = String(destination || '').toLowerCase();
+    for (const [k, nearest] of Object.entries(NO_DIRECT_RAIL_HUBS)) {
+      if (ol.includes(k) || dl.includes(k)) {
+        return {
+          available: false,
+          reason: `No direct railway station inside ${k.charAt(0).toUpperCase() + k.slice(1)} (nearest railhead: ${nearest}). Recommended: Bus or Cab/Car.`,
+          recommendedModes: ['bus', 'cab'],
+        };
+      }
+    }
+    return { available: true, recommendedModes: ['train', 'bus', 'cab'] };
+  }
+
+  if (m === 'bus' && distanceKm < 16) {
+    return {
+      available: false,
+      reason: `Short intra-city route (~${distanceKm} km): Intercity SETC highway buses are not required. Recommended: Local Cab, Bike Taxi, or City Bus/Metro.`,
+      recommendedModes: ['cab', 'bike'],
+    };
+  }
+
+  return { available: true, recommendedModes };
+}
+
+const SORTED_CITY_COORDS = Object.entries(CITY_COORDS).sort((a, b) => b[0].length - a[0].length);
+
+function findCityCoords(name) {
+  const key = String(name || '').toLowerCase();
+  for (const [k, coords] of SORTED_CITY_COORDS) {
+    if (key.includes(k)) return coords;
+  }
+  return null;
+}
+
+function estimateOneWayKm(origin, destination, originCoords = null, destCoords = null) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const distBetween = (a, b) => {
+    if (Math.abs(a[0] - b[0]) < 0.0005 && Math.abs(a[1] - b[1]) < 0.0005) return 2;
+    const dLat = toRad(b[0] - a[0]);
+    const dLon = toRad(b[1] - a[1]);
+    const h =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLon / 2) ** 2;
+    const straightKm = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    return Math.max(1, Math.round(straightKm * (straightKm < 25 ? 1.22 : 1.3)));
+  };
+
+  if (originCoords?.lat && originCoords?.lng && destCoords?.lat && destCoords?.lng) {
+    return distBetween([Number(originCoords.lat), Number(originCoords.lng)], [Number(destCoords.lat), Number(destCoords.lng)]);
+  }
+  const a = findCityCoords(origin);
+  const b = findCityCoords(destination);
+  if (a && b) return distBetween(a, b);
+  return 18;
+}
+
+function calcOwnVehicleFuelCost(payload = {}) {
+  const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
+  const destination = String(payload.destination || payload.to || 'Ooty').trim();
+  const days = Math.max(1, Math.min(14, Number(payload.days || payload.durationDays || 3)));
+  const subMode = String(payload.transportSubMode || 'private_car').toLowerCase();
+  const isBike = subMode === 'bike';
+  const oneWayKm = estimateOneWayKm(origin, destination);
+  const localKm = days * 30;
+  const totalKm = oneWayKm * 2 + localKm;
+  const mileage = Math.max(1, Number(payload.vehicleMileage) || (isBike ? 42 : 16));
+  const fuelPrice = Math.max(1, Number(payload.fuelPricePerLiter) || 102.5);
+  const liters = Math.round((totalKm / mileage) * 10) / 10;
+  const fuelCost = Math.round((totalKm / mileage) * fuelPrice);
+  const tollCost = isBike ? 0 : Math.round(((oneWayKm * 2) / 100) * 120);
+  const parkingCost = days * (isBike ? 50 : 150);
+  return {
+    oneWayKm,
+    localKm,
+    totalKm,
+    mileage,
+    fuelPrice,
+    liters,
+    fuelCost,
+    tollCost,
+    parkingCost,
+    totalTransportCost: fuelCost + tollCost + parkingCost,
+  };
+}
+
+function buildRealisticPrompt(payload = {}) {
+  const destination = String(payload.destination || payload.to || 'Ooty').trim();
+  const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
+  const days = Math.max(1, Math.min(14, Number(payload.days || payload.durationDays || 3)));
+  const budget = Math.max(100, Number(payload.budget || payload.budgetINR || payload.targetBudgetINR || 15000));
+  const travelers = Math.max(1, Number(payload.travelers || payload.people || 2));
+  const travelStyle = String(payload.travelStyle || 'Balanced');
+  const interests = String(payload.interests || 'local highlights, food, scenic spots');
+  const transportCategory = String(payload.transportCategory || 'public').toLowerCase();
+  const transportSubMode = String(payload.transportSubMode || (transportCategory === 'public' ? 'bus' : 'cab'));
+  const travelDate = String(payload.travelDate || '');
+  const isOwnVehicle = transportCategory === 'individual' && (transportSubMode === 'private_car' || transportSubMode === 'bike');
+  const ownFuel = isOwnVehicle ? calcOwnVehicleFuelCost(payload) : null;
+  const ownVehicleRule = ownFuel
+    ? `\n- OWN VEHICLE FUEL CALCULATION REQUIRED: Using ${payload.ownVehicleModel || transportSubMode} (${ownFuel.mileage} km/L) at ₹${ownFuel.fuelPrice}/L over ~${ownFuel.totalKm} km (${ownFuel.oneWayKm} km × 2 + ${ownFuel.localKm} km local): exact Fuel Cost ₹${ownFuel.fuelCost} (${ownFuel.liters}L) + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost} = Total Transport ₹${ownFuel.totalTransportCost}. Use ₹${ownFuel.totalTransportCost} in recommendedTransportPlan.estimatedTransportCostINR and totalEstimatedCostINR.`
+    : '';
+
+  return `Create a realistic, geographically sensible ${days}-day travel itinerary for "${destination}" starting from "${origin}"${travelDate ? ` departing on ${travelDate}` : ''} for ${travelers} traveler(s).
+(Customer reference budget: ₹${budget} INR — DO NOT force, shrink, or cap prices to fit this target.)
+Travel style: ${travelStyle}.
+Transport: ${transportCategory} (${transportSubMode}).
+Focus on: ${interests}.${ownVehicleRule}
+
+Guidelines:
+- Group nearby attractions together in each day so travel time makes sense.
+- Include realistic time slots, real places/neighborhoods in ${destination}, helpful 1-2 sentence descriptions, category ("Sightseeing", "Food", "Transit", "Hidden Gem", or "Leisure"), and realistic estimatedCostINR for the group.
+- Populate "recommendedTransportPlan" with realistic round-trip intercity + local transit options and estimatedTransportCostINR.
+- Populate "recommendedStays" with realistic actual hotel/homestay per-night tariffs in INR (do not artificially lower prices to fit the customer's budget).
+- Populate "recommendedRestaurants", "recommendedGuides", and "recommendedFacilities" with real-world INR costs where applicable.
+- REALITY PRICING RULE: Calculate ALL prices strictly from real-world current market rates in India (actual intercity bus/train/flight/cab fares, real hotel tariffs for ${Math.max(0, days - 1)} night(s) and ${Math.ceil(travelers / 2)} room(s), realistic meals for ${travelers} traveler(s), local guide fees, and entry tickets). NEVER compress or adjust costs to match the customer's ₹${budget} INR reference budget. Set totalEstimatedCostINR to the true realistic total cost in INR.`;
+}
+
+function attachBudgetAssessment(plan, targetBudgetINR) {
+  const estimated = Math.round(Number(plan.totalEstimatedCostINR || 0));
+  const target = Math.max(0, Math.round(Number(targetBudgetINR || 0)));
+  const isBudgetSufficient = target > 0 ? estimated <= target : true;
+  const budgetDifferenceINR = Math.abs(target - estimated);
+  const budgetStatusMessage =
+    target > 0
+      ? isBudgetSufficient
+        ? `Budget sufficient! ₹${budgetDifferenceINR.toLocaleString('en-IN')} remaining within your ₹${target.toLocaleString('en-IN')} budget.`
+        : `Budget insufficient! Realistic cost (₹${estimated.toLocaleString('en-IN')}) exceeds your ₹${target.toLocaleString('en-IN')} budget by ₹${budgetDifferenceINR.toLocaleString('en-IN')}.`
+      : `Realistic estimated cost: ₹${estimated.toLocaleString('en-IN')}.`;
+
+  return {
+    ...plan,
+    targetBudgetINR: target || estimated,
+    totalEstimatedCostINR: estimated,
+    isBudgetSufficient,
+    budgetDifferenceINR,
+    budgetStatusMessage,
+  };
+}
+
+async function generatePlanWithGemini(promptText) {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  const ai = new GoogleGenAI({ apiKey });
+  let lastErr;
+  for (const model of GEMINI_PLANNER_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: promptText,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: PLAN_RESPONSE_SCHEMA,
+          httpOptions: { timeout: 20000 },
+        },
+      });
+      return { plan: JSON.parse(response.text), model };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
+function buildItinerary(payload = {}) {
+  const destination = String(payload.destination || payload.to || 'Ooty').trim();
+  const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
+  const days = Math.max(1, Math.min(14, Number(payload.days || payload.durationDays || 3)));
+  const targetBudget = Math.max(100, Number(payload.budget || payload.budgetINR || payload.targetBudgetINR || 15000));
+  const travelers = Math.max(1, Number(payload.travelers || payload.people || 2));
+  const nights = Math.max(0, days - 1);
+  const rooms = Math.ceil(travelers / 2);
+  const transportCategory = String(payload.transportCategory || 'public').toLowerCase();
+  const subMode = String(payload.transportSubMode || (transportCategory === 'public' ? 'bus' : 'cab')).toLowerCase();
+  const isOwnVehicle = transportCategory === 'individual' && (subMode === 'private_car' || subMode === 'bike');
+  const ownFuel = isOwnVehicle ? calcOwnVehicleFuelCost(payload) : null;
+
+  const oneWayKm = estimateOneWayKm(origin, destination);
+  const transportPerPerson = subMode === 'flight' ? 6800 : subMode === 'train' ? Math.max(450, Math.round(oneWayKm * 1.55)) * 2 : subMode === 'bus' ? Math.max(350, Math.round(oneWayKm * 1.3)) * 2 : 0;
+  const transportCost = ownFuel
+    ? ownFuel.totalTransportCost
+    : transportCategory === 'public'
+      ? transportPerPerson * travelers + days * 250 * travelers
+      : Math.round(oneWayKm * 2 * (subMode === 'suv' ? 20 : subMode === 'tempo' ? 28 : 15)) + days * 600;
+  const stayPerNight = nights > 0 && payload.includeStays !== false ? 2800 : 0;
+  const stayCost = nights * rooms * stayPerNight;
+  const foodCost = payload.includeRestaurants === false ? 0 : days * travelers * 850;
+  const guideCost = payload.includeGuides === false ? 0 : Math.min(days, 2) * 1500;
+  const activitiesCost = days * travelers * 450;
+  const subtotal = transportCost + stayCost + foodCost + guideCost + activitiesCost;
+  const contingency = Math.round(subtotal * 0.08);
+  const realisticTotal = subtotal + contingency;
+
+  const dayList = Array.from({ length: days }, (_, idx) => ({
+    dayNumber: idx + 1,
+    day: idx + 1,
+    theme: `Exploring ${destination}`,
+    title: `Day ${idx + 1}: Exploring ${destination}`,
+    summary: `Curated ${destination} heritage, nature, and local dining schedule.`,
+    hidden_gem: `${destination} Hidden Viewpoint & Local Artisan Lane`,
+    activities: [
+      { timeSlot: '08:30 AM - 11:00 AM', time: '08:30 AM', placeName: `Morning Heritage & Scenic Visit in ${destination}`, title: `Morning Heritage & Scenic Visit in ${destination}`, category: 'Sightseeing', description: `Explore top landmarks in ${destination}.`, estimatedCostINR: 250 * travelers },
+      { timeSlot: '01:00 PM - 02:30 PM', time: '01:00 PM', placeName: `Authentic Local Lunch in ${destination}`, title: `Authentic Local Lunch in ${destination}`, category: 'Food', description: `Regional specialties for ${travelers} traveler(s).`, estimatedCostINR: 400 * travelers },
+      { timeSlot: '04:00 PM - 06:00 PM', time: '04:00 PM', placeName: `${destination} Hidden Gem Sunset Trail`, title: `${destination} Hidden Gem Sunset Trail`, category: 'Hidden Gem', description: `Uncrowded local viewpoint and artisan walk.`, estimatedCostINR: 200 * travelers },
+      { timeSlot: '07:30 PM - 09:00 PM', time: '07:30 PM', placeName: `Evening Market & Dinner`, title: `Evening Market & Dinner`, category: 'Food', description: `Evening stroll and dinner.`, estimatedCostINR: 450 * travelers },
+    ],
+  }));
+
+  return attachBudgetAssessment(
+    {
+      id: `trip-${Date.now()}`,
+      tripTitle: `${days}-Day ${destination} Trip from ${origin}`,
+      title: `${days}-Day ${destination} Trip from ${origin}`,
+      startLocation: origin,
+      origin,
+      destination,
+      durationDays: days,
+      travelers,
+      budgetINR: targetBudget,
+      totalEstimatedCostINR: realisticTotal,
+      summary: `A realistic ${days}-day journey from ${origin} to ${destination} for ${travelers} traveler(s), calculated at actual market rates (₹${realisticTotal.toLocaleString('en-IN')}).`,
+      weatherAndTravelTip: `Pack light layers and carry water; check local transit timings before departure from ${origin}.`,
+      recommendedTransportPlan: {
+        modeCategory: transportCategory === 'public' ? 'Public Transport' : 'Individual Transport',
+        selectedMode: subMode.toUpperCase(),
+        outboundSummary: ownFuel
+          ? `Own vehicle (${ownFuel.totalKm} km round trip + local): ${ownFuel.liters}L fuel @ ₹${ownFuel.fuelPrice}/L = ₹${ownFuel.fuelCost} + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost}.`
+          : `Round-trip ${subMode} between ${origin} and ${destination} plus local sightseeing transit.`,
+        localTransitTip: `Use local autos, city buses, or rental cabs for inner-city hops in ${destination}.`,
+        estimatedTransportCostINR: transportCost,
+        suggestedOptions: [
+          { name: `${origin} ↔ ${destination} (${subMode.toUpperCase()})`, timing: 'Flexible daily departures', details: ownFuel ? `${ownFuel.totalKm} km @ ${ownFuel.mileage} km/L` : `Estimated round-trip + local transit for ${travelers} traveler(s)`, estimatedCostINR: transportCost },
+        ],
+      },
+      recommendedStays: nights > 0 && payload.includeStays !== false
+        ? [{ name: `${destination} Comfort Heritage Stay`, stayType: 'Hotel / Homestay', area: `${destination} Central`, pricePerNightINR: stayPerNight, highlights: `${nights} night(s) × ${rooms} room(s) at realistic tariff` }]
+        : [],
+      recommendedRestaurants: payload.includeRestaurants === false
+        ? []
+        : [{ name: `${destination} Regional Kitchen`, cuisine: 'South Indian / Local', area: `${destination} Town`, estimatedCostForGroupINR: 450 * travelers, mustTryDish: 'Signature Thali & Filter Coffee', reason: 'Authentic local flavors at standard menu prices' }],
+      recommendedGuides: guideCost > 0 ? [{ name: `${destination} Certified Local Guide`, specialty: 'Heritage & Hidden Trails', languages: 'English, Tamil', estimatedFeeINR: guideCost, reason: 'Curated local storytelling and navigation' }] : [],
+      recommendedFacilities: [],
+      days: dayList,
+    },
+    targetBudget
+  );
+}
+
+function applyOwnVehicleToGeminiPlan(plan, payload = {}) {
+  const cat = String(payload.transportCategory || '').toLowerCase();
+  const sub = String(payload.transportSubMode || '').toLowerCase();
+  if (cat === 'individual' && (sub === 'private_car' || sub === 'bike')) {
+    const ownFuel = calcOwnVehicleFuelCost(payload);
+    const oldT = Number(plan.recommendedTransportPlan?.estimatedTransportCostINR || 0);
+    plan.recommendedTransportPlan = {
+      ...(plan.recommendedTransportPlan || {}),
+      estimatedTransportCostINR: ownFuel.totalTransportCost,
+    };
+    if (Number(plan.totalEstimatedCostINR) > 0) {
+      plan.totalEstimatedCostINR = Math.max(
+        ownFuel.totalTransportCost,
+        Math.round(Number(plan.totalEstimatedCostINR) - oldT + ownFuel.totalTransportCost)
+      );
+    }
+  }
+  return plan;
+}
+
+app.post('/api/planner/generate', async (req, res) => {
+  const targetBudget = Number(req.body?.budget || req.body?.budgetINR || req.body?.targetBudgetINR || 15000);
+  try {
+    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body));
+    if (geminiResult?.plan) {
+      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
+      return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
+    }
+  } catch (err) {
+    console.warn('Gemini /api/planner/generate fallback:', err.message);
+  }
+  const fallback = buildItinerary(req.body);
+  res.json({ success: true, itinerary: fallback, plan: fallback, source: 'realistic-fallback-server' });
+});
+
+app.post('/api/plan-trip', async (req, res) => {
+  const targetBudget = Number(req.body?.budget || req.body?.budgetINR || req.body?.targetBudgetINR || 15000);
+  try {
+    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body));
+    if (geminiResult?.plan) {
+      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
+      return res.json({ success: true, plan, source: `${geminiResult.model}-server` });
+    }
+  } catch (err) {
+    console.warn('Gemini /api/plan-trip fallback:', err.message);
+  }
+  const fallback = buildItinerary(req.body);
+  res.json({ success: true, plan: fallback, source: 'realistic-fallback-server' });
+});
+
+app.post('/api/plan-trip/refine', async (req, res) => {
+  const currentPlan = req.body?.currentPlan || req.body?.currentItinerary || {};
+  const instruction = String(req.body?.instruction || '').trim();
+  const targetBudget = Number(currentPlan.targetBudgetINR || currentPlan.budgetINR || req.body?.budget || 15000);
+  try {
+    const refinePrompt = `You are updating an existing TripNest travel itinerary based on the user's request.
+Current itinerary JSON:
+${JSON.stringify(currentPlan, null, 2)}
+
+User refinement instruction: "${instruction}"
+
+Return the complete updated itinerary JSON matching the exact schema, preserving unaffected days/places while applying the user's changes accurately. Always recalculate totalEstimatedCostINR and item costs using real-world Indian market rates in INR without artificially capping to the user's target budget.`;
+    const geminiResult = await generatePlanWithGemini(refinePrompt);
+    if (geminiResult?.plan) {
+      const plan = attachBudgetAssessment(geminiResult.plan, targetBudget);
+      return res.json({ success: true, plan, source: `${geminiResult.model}-server` });
+    }
+  } catch (err) {
+    console.warn('Gemini /api/plan-trip/refine fallback:', err.message);
+  }
+  const fallback = buildItinerary({ ...currentPlan, budget: targetBudget });
+  res.json({ success: true, plan: fallback, source: 'realistic-fallback-server' });
+});
+
+app.post('/api/ai/parse-requirements', (req, res) => {
+  const prompt = String(req.body?.prompt || '');
+  res.json({
+    success: true,
+    parsed: {
+      origin: 'Chennai',
+      destination: prompt.match(/ooty|madurai|kodaikanal|rameswaram|kanyakumari|coimbatore|thanjavur|trichy/i)?.[0] || 'Ooty',
+      durationDays: Number(prompt.match(/(\d+)\s*day/i)?.[1] || 3),
+      travelers: Number(prompt.match(/(\d+)\s*(people|person|traveler)/i)?.[1] || 2),
+      budgetINR: Number(prompt.match(/(\d[\d,]{3,})/)?.[1]?.replace(/,/g, '') || 15000),
+    },
+  });
+});
+
+app.post('/api/ai/generate-itinerary', async (req, res) => {
+  const targetBudget = Number(req.body?.budget || req.body?.budgetINR || 15000);
+  try {
+    const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body));
+    if (geminiResult?.plan) {
+      const plan = attachBudgetAssessment(geminiResult.plan, targetBudget);
+      return res.json({ success: true, itinerary: plan, plan });
+    }
+  } catch (err) {
+    console.warn('Gemini /api/ai/generate-itinerary fallback:', err.message);
+  }
+  const fallback = buildItinerary(req.body);
+  res.json({ success: true, itinerary: fallback, plan: fallback });
+});
+
+app.post('/api/ai/refine-itinerary', async (req, res) => {
+  const current = req.body?.itinerary || req.body || {};
+  const targetBudget = Number(current.targetBudgetINR || current.budgetINR || 15000);
+  const fallback = buildItinerary({ ...current, budget: targetBudget });
+  res.json({ success: true, itinerary: fallback, plan: fallback });
+});
+
+app.post('/api/chat/send', (req, res) => {
+  const { message, session_id } = req.body || {};
+  const sessionId = session_id || `chat-${Date.now()}`;
+  const list = chatHistory.get(sessionId) || [];
+  list.push({ role: 'user', content: message, createdAt: new Date().toISOString() });
+  const reply = `Vanakkam! Here's a quick Tamil Nadu travel tip for "${String(message || '').slice(0, 60)}": You can book verified cabs, hotels, and guides across all 38 districts, and reach TTDC 24/7 support at 1800-425-31111 (Police: 100, Ambulance: 108).`;
+  list.push({ role: 'assistant', content: reply, createdAt: new Date().toISOString() });
+  chatHistory.set(sessionId, list);
+  res.json({ session_id: sessionId, reply, messages: list });
+});
+
+app.get('/api/chat/history/:sessionId', (req, res) => {
+  res.json({ session_id: req.params.sessionId, messages: chatHistory.get(req.params.sessionId) || [] });
+});
+
+// --- Transport, Food, Support ---
+function buildTransitTiming(origin = 'Chennai', destination = 'Tiruchendur', mode = 'bus', departureTime = '06:30', originCoords = null, destCoords = null) {
+  const m = String(mode || 'bus').toLowerCase();
+  const distanceKm = estimateOneWayKm(origin, destination, originCoords, destCoords);
+  const check = validateTransportMode(origin, destination, m, distanceKm);
+  if (!check.available) {
+    return {
+      available: false,
+      reason: check.reason,
+      recommendedModes: check.recommendedModes,
+      origin,
+      destination,
+      mode: m,
+      distanceKm,
+      durationHours: 0,
+      durationMinutes: 0,
+      durationFormatted: 'Not Available',
+      departureTime,
+      arrivalTime: 'N/A',
+      nextDay: false,
+      arrivalDisplay: 'Not Available',
+      corridorName: `${origin} – ${destination}`,
+      milestones: [],
+    };
+  }
+  const isLocal = distanceKm < 25;
+  const speed = m === 'flight' ? 620 : m === 'train' ? (isLocal ? 45 : 66) : m === 'car' || m === 'cab' ? (isLocal ? 28 : 58) : m === 'bike' ? (isLocal ? 32 : 44) : isLocal ? 24 : 50;
+  const bufferMins = m === 'flight' ? 75 : isLocal ? 5 : m === 'train' ? 15 : 20;
+  const totalMins = Math.max(8, Math.round((distanceKm / speed) * 60) + bufferMins);
+  const durationHours = Math.floor(totalMins / 60);
+  const durationMinutes = totalMins % 60;
+  const [hh, mm] = String(departureTime || '06:30').split(':').map((n) => parseInt(n, 10) || 0);
+  const endTotal = hh * 60 + mm + totalMins;
+  const nextDay = endTotal >= 1440;
+  const endMod = endTotal % 1440;
+  const pad = (n) => String(n).padStart(2, '0');
+  const arrivalTime = `${pad(Math.floor(endMod / 60))}:${pad(endMod % 60)}`;
+  const mid1Mod = (hh * 60 + mm + Math.round(totalMins * 0.45)) % 1440;
+  const mid2Mod = (hh * 60 + mm + Math.round(totalMins * 0.78)) % 1440;
+
+  let milestones;
+  if (m === 'flight') {
+    milestones = [
+      { time: departureTime, location: `${check.originAirport?.name || origin}`, detail: 'Check-in, security & boarding gate' },
+      { time: `${pad(Math.floor(mid1Mod / 60))}:${pad(mid1Mod % 60)}`, location: `Airborne (${check.originAirport?.code} → ${check.destAirport?.code})`, detail: `Direct regional flight (~${distanceKm} km aerial corridor)` },
+      { time: arrivalTime, location: `Land at ${check.destAirport?.name || destination}`, detail: 'Baggage reclaim & local airport exit' },
+    ];
+  } else if (isLocal) {
+    milestones = [
+      { time: departureTime, location: `Pickup at ${origin}`, detail: `Direct ${m.toUpperCase()} trip starting` },
+      { time: `${pad(Math.floor(mid1Mod / 60))}:${pad(mid1Mod % 60)}`, location: 'City Transit Corridor', detail: `Approx. ${Math.round(distanceKm / 2)} km via main city road` },
+      { time: arrivalTime, location: `Drop-off at ${destination}`, detail: `Arrived (${distanceKm} km total)` },
+    ];
+  } else {
+    milestones = [
+      { time: departureTime, location: `Depart ${origin}`, detail: m === 'train' ? `Boarding at ${origin} Railway Station` : m === 'bus' ? `Boarding at ${origin} Bus Terminus` : `Pickup by ${m.toUpperCase()} in ${origin}` },
+      { time: `${pad(Math.floor(mid1Mod / 60))}:${pad(mid1Mod % 60)}`, location: m === 'train' ? 'Major Junction Halt' : 'Highway Refreshment Stop', detail: m === 'train' ? 'Scheduled 5-min intermediate rail junction halt' : 'Scheduled highway refreshment break' },
+      { time: `${pad(Math.floor(mid2Mod / 60))}:${pad(mid2Mod % 60)}`, location: `${destination} Approach`, detail: m === 'train' ? 'Outer rail signal approach' : 'Regional highway bypass' },
+      { time: arrivalTime, location: `Arrive ${destination}`, detail: nextDay ? 'Safe arrival (+1 Day)' : `Arrival at ${destination}` },
+    ];
+  }
+
+  return {
+    available: true,
+    origin,
+    destination,
+    mode: m,
+    distanceKm,
+    durationHours,
+    durationMinutes,
+    durationFormatted: durationHours > 0 ? `${durationHours}h ${durationMinutes}m` : `${durationMinutes} mins`,
+    departureTime,
+    arrivalTime,
+    nextDay,
+    arrivalDisplay: nextDay ? `${arrivalTime} (+1 Day)` : arrivalTime,
+    corridorName: m === 'flight' ? `${check.originAirport?.code} → ${check.destAirport?.code} Air Corridor` : isLocal ? `${origin.split(',')[0]} City Route` : `${origin.split(',')[0]} – ${destination.split(',')[0]} State Corridor`,
+    recommendedModes: check.recommendedModes,
+    milestones,
+  };
+}
+
+app.get('/api/transport/bus-availability', (req, res) => {
+  const from = String(req.query.from || 'Chennai');
+  const to = String(req.query.to || 'Tiruchendur');
+  const oC = req.query.fromLat && req.query.fromLng ? { lat: Number(req.query.fromLat), lng: Number(req.query.fromLng) } : null;
+  const dC = req.query.toLat && req.query.toLng ? { lat: Number(req.query.toLat), lng: Number(req.query.toLng) } : null;
+  const dist = estimateOneWayKm(from, to, oC, dC);
+  const check = validateTransportMode(from, to, 'bus', dist);
+  if (!check.available) {
+    return res.json({ success: true, available: false, notice: check.reason, recommendedModes: check.recommendedModes, origin: from, destination: to, distanceKm: dist, buses: [] });
+  }
+  const acTiming = buildTransitTiming(from, to, 'bus', '20:30', oC, dC);
+  const udTiming = buildTransitTiming(from, to, 'bus', '06:30', oC, dC);
+  const fareUd = Math.max(150, Math.round(acTiming.distanceKm * 1.05));
+  const fareAc = Math.max(280, Math.round(acTiming.distanceKm * 1.65));
+  res.json({
+    success: true,
+    available: true,
+    origin: from,
+    destination: to,
+    distanceKm: acTiming.distanceKm,
+    buses: [
+      {
+        id: `bus-setc-ac-${from.slice(0, 3).toLowerCase()}-${to.slice(0, 3).toLowerCase()}`,
+        serviceNumber: '512AC',
+        operator: 'SETC / State Express',
+        busType: 'AC Sleeper (2+1 Berths)',
+        origin: from,
+        destination: to,
+        boardingPoint: `${from.split(',')[0]} Central Bus Terminus`,
+        droppingPoint: `${to.split(',')[0]} New Bus Stand`,
+        departureTime: '20:30',
+        arrivalTime: acTiming.arrivalTime,
+        nextDay: acTiming.nextDay,
+        durationHours: acTiming.durationHours,
+        durationMinutes: acTiming.durationMinutes,
+        distanceKm: acTiming.distanceKm,
+        fare: fareAc,
+        seatsAvailable: 12,
+        totalSeats: 30,
+        viaRoute: acTiming.corridorName,
+        rating: 4.6,
+      },
+      {
+        id: `bus-tnstc-ud-${from.slice(0, 3).toLowerCase()}-${to.slice(0, 3).toLowerCase()}`,
+        serviceNumber: '308UD',
+        operator: 'TNSTC Ultra Deluxe',
+        busType: 'Ultra Deluxe (2+2 Pushback)',
+        origin: from,
+        destination: to,
+        boardingPoint: `${from.split(',')[0]} Central Bus Terminus`,
+        droppingPoint: `${to.split(',')[0]} New Bus Stand`,
+        departureTime: '06:30',
+        arrivalTime: udTiming.arrivalTime,
+        nextDay: udTiming.nextDay,
+        durationHours: udTiming.durationHours,
+        durationMinutes: udTiming.durationMinutes,
+        distanceKm: udTiming.distanceKm,
+        fare: fareUd,
+        seatsAvailable: 19,
+        totalSeats: 43,
+        viaRoute: udTiming.corridorName,
+        rating: 4.4,
+      },
+    ],
+  });
+});
+
+app.get('/api/transport/train-availability', (req, res) => {
+  const from = String(req.query.from || 'Chennai');
+  const to = String(req.query.to || 'Tiruchendur');
+  const oC = req.query.fromLat && req.query.fromLng ? { lat: Number(req.query.fromLat), lng: Number(req.query.fromLng) } : null;
+  const dC = req.query.toLat && req.query.toLng ? { lat: Number(req.query.toLat), lng: Number(req.query.toLng) } : null;
+  const d = estimateOneWayKm(from, to, oC, dC);
+  const check = validateTransportMode(from, to, 'train', d);
+  if (!check.available) {
+    return res.json({ success: true, available: false, notice: check.reason, recommendedModes: check.recommendedModes, origin: from, destination: to, distanceKm: d, trains: [] });
+  }
+  const sfTiming = buildTransitTiming(from, to, 'train', '15:30', oC, dC);
+  const vbTiming = buildTransitTiming(from, to, 'train', '06:00', oC, dC);
+  res.json({
+    success: true,
+    available: true,
+    origin: from,
+    destination: to,
+    distanceKm: d,
+    trains: [
+      {
+        id: `trn-sf-${from.slice(0, 3).toLowerCase()}-${to.slice(0, 3).toLowerCase()}`,
+        trainNumber: '12635',
+        trainName: `${from.split(',')[0]} - ${to.split(',')[0]} Superfast Express`,
+        origin: from,
+        destination: to,
+        originStation: `${from.split(',')[0]} Junction`,
+        destinationStation: `${to.split(',')[0]} Railway Station`,
+        departureTime: '15:30',
+        arrivalTime: sfTiming.arrivalTime,
+        nextDay: sfTiming.nextDay,
+        durationHours: sfTiming.durationHours,
+        durationMinutes: sfTiming.durationMinutes,
+        distanceKm: d,
+        runsOn: ['Daily'],
+        punctualityIndex: '95% On-Time',
+        classes: [
+          { code: '2S', name: 'Second Sitting', fare: Math.max(95, Math.round(d * 0.35)), status: 'AVAILABLE', seatsAvailable: 42 },
+          { code: 'SL', name: 'Sleeper Class', fare: Math.max(180, Math.round(d * 0.6)), status: 'AVAILABLE', seatsAvailable: 26 },
+          { code: '3A', name: '3-Tier AC', fare: Math.max(480, Math.round(d * 1.55)), status: 'AVAILABLE', seatsAvailable: 14 },
+          { code: '2A', name: '2-Tier AC', fare: Math.max(780, Math.round(d * 2.1)), status: 'RAC', racCount: 4 },
+        ],
+      },
+      {
+        id: `trn-vb-${from.slice(0, 3).toLowerCase()}-${to.slice(0, 3).toLowerCase()}`,
+        trainNumber: '20605',
+        trainName: `${from.split(',')[0]} - ${to.split(',')[0]} Vande Bharat Express`,
+        origin: from,
+        destination: to,
+        originStation: `${from.split(',')[0]} Central`,
+        destinationStation: `${to.split(',')[0]} Junction`,
+        departureTime: '06:00',
+        arrivalTime: vbTiming.arrivalTime,
+        nextDay: false,
+        durationHours: Math.max(1, Math.round(vbTiming.durationHours * 0.75)),
+        durationMinutes: vbTiming.durationMinutes,
+        distanceKm: d,
+        runsOn: ['Mon', 'Tue', 'Thu', 'Fri', 'Sat', 'Sun'],
+        punctualityIndex: '98% On-Time',
+        classes: [
+          { code: 'CC', name: 'AC Chair Car', fare: Math.max(650, Math.round(d * 2.25)), status: 'AVAILABLE', seatsAvailable: 34 },
+          { code: 'EC', name: 'Exec Chair Car', fare: Math.max(1250, Math.round(d * 4.1)), status: 'AVAILABLE', seatsAvailable: 9 },
+        ],
+      },
+    ],
+  });
+});
+
+app.get('/api/transport/flight-availability', (req, res) => {
+  const from = String(req.query.from || 'Chennai');
+  const to = String(req.query.to || 'Madurai');
+  const oC = req.query.fromLat && req.query.fromLng ? { lat: Number(req.query.fromLat), lng: Number(req.query.fromLng) } : null;
+  const dC = req.query.toLat && req.query.toLng ? { lat: Number(req.query.toLat), lng: Number(req.query.toLng) } : null;
+  const d = estimateOneWayKm(from, to, oC, dC);
+  const check = validateTransportMode(from, to, 'flight', d);
+  if (!check.available) {
+    return res.json({
+      success: true,
+      available: false,
+      notice: check.reason,
+      recommendedModes: check.recommendedModes,
+      origin: from,
+      destination: to,
+      distanceKm: d,
+      flights: [],
+    });
+  }
+  const fTiming = buildTransitTiming(from, to, 'flight', '09:15', oC, dC);
+  const oCode = check.originAirport.code;
+  const dCode = check.destAirport.code;
+  res.json({
+    success: true,
+    available: true,
+    origin: from,
+    destination: to,
+    originAirport: check.originAirport,
+    destinationAirport: check.destAirport,
+    distanceKm: d,
+    flights: [
+      {
+        id: `flt-6e-${oCode}-${dCode}`,
+        flightNumber: '6E-512',
+        airline: 'IndiGo',
+        origin: from,
+        destination: to,
+        originCode: oCode,
+        destinationCode: dCode,
+        departureTime: '09:15',
+        arrivalTime: fTiming.arrivalTime,
+        durationHours: fTiming.durationHours,
+        durationMinutes: fTiming.durationMinutes,
+        stops: `Non-stop (${oCode} → ${dCode})`,
+        fare: Math.max(3200, Math.round(d * 6.5 + 1400)),
+        seatsAvailable: 11,
+      },
+      {
+        id: `flt-ai-${oCode}-${dCode}`,
+        flightNumber: 'AI-539',
+        airline: 'Air India',
+        origin: from,
+        destination: to,
+        originCode: oCode,
+        destinationCode: dCode,
+        departureTime: '17:40',
+        arrivalTime: buildTransitTiming(from, to, 'flight', '17:40', oC, dC).arrivalTime,
+        durationHours: fTiming.durationHours,
+        durationMinutes: fTiming.durationMinutes,
+        stops: `Non-stop (${oCode} → ${dCode})`,
+        fare: Math.max(3650, Math.round(d * 7.2 + 1650)),
+        seatsAvailable: 8,
+      },
+    ],
+  });
+});
+
+app.get('/api/transport/local-availability', (_req, res) => {
+  const localTransports = partners.filter((p) => ['BIKE_TAXI', 'CAB_OPERATOR'].includes(p.partnerCategory));
+  res.json({ localTransports, vehicles: localTransports });
+});
+
+app.post('/api/transport/calculate-time', (req, res) => {
+  const { origin = 'Chennai', destination = 'Tiruchendur', mode = 'bus', departureTime = '06:30', originCoords = null, destCoords = null } = req.body || {};
+  const timing = buildTransitTiming(origin, destination, mode, departureTime, originCoords, destCoords);
+  res.json({ success: true, timing, ...timing });
+});
+
+app.post('/api/transport/book-ticket', (req, res) => {
+  const mode = String(req.body?.mode || 'bus').toLowerCase();
+  const pnr = mode === 'train'
+    ? `SR-${req.body?.serviceNumber || '12635'}-${Math.floor(10000 + Math.random() * 90000)}`
+    : `TN-SETC-${Math.floor(100000 + Math.random() * 900000)}`;
+  res.status(201).json({
+    success: true,
+    pnr,
+    ticketNumber: pnr,
+    booking: {
+      id: `tkt-${Date.now()}`,
+      bookingReference: `TRN-${Date.now().toString().slice(-6)}`,
+      pnr,
+      ticketNumber: pnr,
+      ...req.body,
+      status: 'CONFIRMED',
+      bookedAt: new Date().toISOString(),
+    },
+  });
+});
+
+app.get('/api/food/restaurants/:id', (req, res) => {
+  res.json({ restaurant: partners.find((p) => p.id === req.params.id) || partners[3], menu: [] });
+});
+
+app.post('/api/food/order', (req, res) => {
+  res.status(201).json({ success: true, orderReference: `TN-FOOD-${Math.floor(1000 + Math.random() * 9000)}`, order: req.body });
+});
+
+app.get('/api/support/faqs', (_req, res) => {
+  res.json({
+    faqs: [
+      { id: 'faq-1', category: 'Bookings & Rides', question: 'How do I track my assigned cab or bike taxi driver?', answer: 'Open My Bookings to view live driver status and updates.' },
+      { id: 'faq-2', category: 'Wallet & Refunds', question: 'How does the TripNest Travel Wallet work?', answer: 'Top up demo credits in Profile & Wallet for 1-click booking checkout.' },
+    ],
+  });
+});
+
+app.get('/api/support/emergency-contacts', (_req, res) => {
+  res.json({
+    contacts: [
+      { name: 'TTDC 24/7 Tourist Support', phone: '1800-425-31111', type: 'Toll-Free Helpline', icon: 'Headphones' },
+      { name: 'Tamil Nadu Police', phone: '100', type: 'Emergency', icon: 'Shield' },
+      { name: 'Medical Ambulance', phone: '108', type: 'Emergency', icon: 'HeartPulse' },
+    ],
+  });
+});
+
+app.get('/api/support/tickets', (_req, res) => res.json({ tickets: supportTickets }));
+app.post('/api/support/tickets', (req, res) => {
+  const body = req.body || {};
+  const now = new Date().toISOString();
+  const ticketReference = `TN-SUP-${Math.floor(100000 + Math.random() * 900000)}`;
+  const userName = body.contactName || body.userName || 'Traveler';
+  const ticket = {
+    id: `tkt-${Date.now()}`,
+    ticketReference,
+    userId: body.userId || 'usr-customer',
+    userName,
+    userEmail: body.contactEmail || body.userEmail || '',
+    userPhone: body.contactPhone || body.userPhone || '',
+    category: body.category || 'GENERAL',
+    categoryLabel: body.categoryLabel || body.category || 'General Inquiry',
+    subject: body.subject || 'Traveler Support Request',
+    description: body.description || '',
+    bookingReference: body.bookingReference || null,
+    priority: String(body.priority || 'MEDIUM').toUpperCase(),
+    status: 'OPEN',
+    assignedAgent: 'TripNest 24/7 Support Team',
+    messages: [
+      {
+        id: `msg-${Date.now()}-1`,
+        sender: 'CUSTOMER',
+        senderName: userName,
+        text: body.description || body.subject || 'Support request submitted',
+        timestamp: now,
+        createdAt: now,
+      },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+  supportTickets.unshift(ticket);
+  addAudit('TICKET_CREATED', body.contactEmail || userName, `Raised ${ticketReference}: ${ticket.subject}`);
+  io.emit('new_ticket_received', ticket);
+  res.status(201).json({ ticket });
+});
+
+const customerNotifications = [];
+
+function pushCustomerNotification({ userId = null, userEmail = '', title, message, type = 'info', ticketId = null, ticketReference = null, messageId = null }) {
+  const notif = {
+    id: messageId ? `srv-notif-${messageId}` : `srv-notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    userId: userId || null,
+    userEmail: String(userEmail || '').toLowerCase(),
+    title,
+    message,
+    type,
+    ticketId,
+    ticketReference,
+    messageId,
+    time: 'Just now',
+    read: false,
+    createdAt: new Date().toISOString(),
+  };
+  if (!customerNotifications.some((n) => n.id === notif.id)) {
+    customerNotifications.unshift(notif);
+  }
+  io.emit('customer_notification', notif);
+  return notif;
+}
+
+function findOrUpsertTicket(id, ticketData = null) {
+  let ticket = supportTickets.find((t) => t.id === id || t.ticketReference === id);
+  if (!ticket && ticketData && (ticketData.id || ticketData.ticketReference)) {
+    const now = new Date().toISOString();
+    ticket = {
+      id: ticketData.id || id,
+      ticketReference: ticketData.ticketReference || id,
+      userId: ticketData.userId || 'usr-customer',
+      userName: ticketData.userName || ticketData.contactName || 'Traveler',
+      userEmail: ticketData.userEmail || ticketData.contactEmail || '',
+      userPhone: ticketData.userPhone || ticketData.contactPhone || '',
+      category: ticketData.category || 'GENERAL',
+      categoryLabel: ticketData.categoryLabel || ticketData.category || 'General Inquiry',
+      subject: ticketData.subject || 'Support Ticket',
+      description: ticketData.description || '',
+      bookingReference: ticketData.bookingReference || null,
+      priority: ticketData.priority || 'MEDIUM',
+      status: ticketData.status || 'OPEN',
+      assignedAgent: ticketData.assignedAgent || 'TripNest 24/7 Support Team',
+      messages: Array.isArray(ticketData.messages) ? [...ticketData.messages] : [],
+      createdAt: ticketData.createdAt || now,
+      updatedAt: now,
+    };
+    supportTickets.unshift(ticket);
+  }
+  return ticket;
+}
+
+app.get('/api/notifications', (req, res) => {
+  const user = getAuthUser(req);
+  const qEmail = String(req.query.email || user?.email || '').toLowerCase();
+  const qUserId = String(req.query.userId || user?.id || '');
+  const qRole = String(req.query.role || user?.role || 'GUEST').toUpperCase();
+  const qTicketIds = String(req.query.ticketIds || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const isCustOrGuest = !qUserId || qRole === 'CUSTOMER' || qRole === 'GUEST';
+  const list = customerNotifications.filter((n) => {
+    if (qTicketIds.length > 0 && ((n.ticketId && qTicketIds.includes(n.ticketId)) || (n.ticketReference && qTicketIds.includes(n.ticketReference)))) return true;
+    if (!qUserId && !qEmail) return true;
+    if (!n.userId && !n.userEmail) return true;
+    if (qUserId && n.userId === qUserId) return true;
+    if (qEmail && n.userEmail === qEmail) return true;
+    const isGenericCustomerNotif = !n.userId || n.userId === 'usr-customer' || n.userId === 'usr-local-cust' || String(n.userId).startsWith('usr-guest-');
+    if (isCustOrGuest && isGenericCustomerNotif) return true;
+    return false;
+  });
+  res.json({ notifications: list });
+});
+
+app.post('/api/notifications/read', (req, res) => {
+  const { id } = req.body || {};
+  customerNotifications.forEach((n) => {
+    if (!id || n.id === id) n.read = true;
+  });
+  res.json({ success: true });
+});
+
+app.post('/api/support/tickets/:id/messages', (req, res) => {
+  const ticket = findOrUpsertTicket(req.params.id, req.body?.ticketData);
+  if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+  const now = new Date().toISOString();
+  ticket.messages.push({
+    id: `msg-${Date.now()}`,
+    sender: req.body?.sender || 'CUSTOMER',
+    senderName: req.body?.senderName || 'Traveler',
+    text: req.body?.text || '',
+    timestamp: now,
+    createdAt: now,
+  });
+  ticket.updatedAt = now;
+  io.emit('ticket_updated', ticket);
+  res.json({ ticket });
+});
+
+app.get('/api/admin/tickets', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const status = req.query.status;
+  const list = status && status !== 'ALL' ? supportTickets.filter((t) => t.status === status) : supportTickets;
+  res.json({ tickets: list });
+});
+
+app.post('/api/admin/tickets/:id/status', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const ticket = findOrUpsertTicket(req.params.id, req.body?.ticketData);
+  if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+  ticket.status = String(req.body?.status || 'IN_PROGRESS').toUpperCase();
+  ticket.updatedAt = new Date().toISOString();
+  addAudit('TICKET_STATUS_UPDATED', user.email, `${ticket.ticketReference} -> ${ticket.status}`);
+  const notification = pushCustomerNotification({
+    userId: ticket.userId,
+    userEmail: ticket.userEmail,
+    title: `Support Ticket ${ticket.ticketReference} ${ticket.status}`,
+    message: `Your support request "${ticket.subject}" is now ${ticket.status}.`,
+    type: ticket.status === 'RESOLVED' ? 'success' : 'info',
+    ticketId: ticket.id,
+    ticketReference: ticket.ticketReference,
+  });
+  io.emit('ticket_updated', ticket);
+  res.json({ ticket, notification });
+});
+
+app.post('/api/admin/tickets/:id/reply', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const ticket = findOrUpsertTicket(req.params.id, req.body?.ticketData);
+  if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+  const now = new Date().toISOString();
+  const text = String(req.body?.text || '').trim();
+  if (!text) return res.status(400).json({ error: 'Reply text is required' });
+  const msgId = `msg-${Date.now()}`;
+  ticket.messages.push({
+    id: msgId,
+    sender: 'ADMIN',
+    senderName: user.name || 'TripNest Master Admin',
+    text,
+    timestamp: now,
+    createdAt: now,
+  });
+  if (ticket.status === 'OPEN') ticket.status = 'IN_PROGRESS';
+  ticket.updatedAt = now;
+  addAudit('TICKET_ADMIN_REPLY', user.email, `Replied to ${ticket.ticketReference}`);
+  const notification = pushCustomerNotification({
+    userId: ticket.userId,
+    userEmail: ticket.userEmail,
+    title: `Support Reply (${ticket.ticketReference})`,
+    message: `${user.name || 'Support Team'}: "${text.slice(0, 120)}"`,
+    type: 'info',
+    ticketId: ticket.id,
+    ticketReference: ticket.ticketReference,
+    messageId: msgId,
+  });
+  io.emit('ticket_updated', ticket);
+  res.json({ ticket, notification });
+});
+
+// --- Partner Portal ---
+app.get('/api/partner/dashboard', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'PARTNER') return res.status(403).json({ error: 'Partner access required' });
+  const partner = partners.find((p) => p.id === user.partnerId) || partners[0];
+  const orders = bookings.filter((b) => b.partnerId === partner.id);
+  const activeOrders = orders.filter((o) => o.status !== 'CANCELLED' && o.status !== 'REJECTED');
+  const grossOrderVolume = activeOrders.reduce((s, o) => s + Number(o.totalAmount || o.amount || 0), 0);
+  const totalCommissionDeducted = activeOrders.reduce((s, o) => s + Number(o.commissionAmount || 0), 0);
+  const netRealizedFromOrders = orders
+    .filter((o) => o.payoutCredited)
+    .reduce((s, o) => s + Number(o.partnerPayoutAmount ?? o.partnerNetPayout ?? 0), 0);
+  const pendingPayoutAmount = orders
+    .filter((o) => !o.payoutCredited && o.status !== 'CANCELLED' && o.status !== 'REJECTED')
+    .reduce((s, o) => s + Number(o.partnerPayoutAmount ?? o.partnerNetPayout ?? 0), 0);
+  const defaultCommissionRate = getCommissionPercent(partner.partnerCategory);
+
+  res.json({
+    partner: {
+      ...partner,
+      email: user.email,
+      commissionRate: defaultCommissionRate,
+      earningsSummary: {
+        grossOrderVolume,
+        totalCommissionDeducted,
+        netRealizedFromOrders,
+        pendingPayoutAmount,
+      },
+    },
+    orders,
+    counts: {
+      total: orders.length,
+      newRequests: orders.filter((o) => ['PENDING_ACCEPTANCE', 'PENDING', 'NEW'].includes(o.status)).length,
+      accepted: orders.filter((o) => ['ACCEPTED', 'CONFIRMED'].includes(o.status)).length,
+      inProgress: orders.filter((o) => o.status === 'IN_PROGRESS').length,
+      completed: orders.filter((o) => o.status === 'COMPLETED').length,
+      cancelled: orders.filter((o) => ['CANCELLED', 'REJECTED'].includes(o.status)).length,
+    },
+  });
+});
+
+app.post('/api/partner/availability', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'PARTNER') return res.status(403).json({ error: 'Partner access required' });
+  const partner = partners.find((p) => p.id === user.partnerId);
+  if (partner) partner.isAvailable = Boolean(req.body?.isAvailable);
+  const isAvailable = Boolean(partner?.isAvailable);
+  res.json({
+    partner,
+    isAvailable,
+    message: isAvailable ? 'You are now Online and accepting new requests.' : 'You are now Offline (paused).',
+  });
+});
+
+function updatePartnerOrderStatus(req, res, status) {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'PARTNER') return res.status(403).json({ error: 'Partner access required' });
+  const order = bookings.find((b) => b.id === req.params.id && b.partnerId === user.partnerId);
+  if (!order) return res.status(404).json({ error: 'Order not found in partner scope' });
+  order.status = status;
+  if (req.body?.quotationNotes) order.quotationNotes = req.body.quotationNotes;
+  if (req.body?.reason) order.rejectionReason = req.body.reason;
+
+  let netEarningsAdded = 0;
+  if ((status === 'ACCEPTED' || status === 'CONFIRMED' || status === 'COMPLETED') && !order.payoutCredited) {
+    const partner = partners.find((p) => p.id === order.partnerId);
+    const amount = Number(order.totalAmount || order.amount || 0);
+    const commRate = order.commissionRate ?? getCommissionPercent(order.orderType);
+    const commAmt = order.commissionAmount ?? Math.round((amount * commRate) / 100);
+    const net = order.partnerPayoutAmount ?? order.partnerNetPayout ?? Math.max(0, amount - commAmt);
+    order.commissionRate = commRate;
+    order.commissionAmount = commAmt;
+    order.partnerNetPayout = net;
+    order.partnerPayoutAmount = net;
+    order.payoutCredited = true;
+    netEarningsAdded = net;
+    if (partner) {
+      partner.todayEarnings = Number(partner.todayEarnings || 0) + net;
+      partner.totalEarnings = Number(partner.totalEarnings || 0) + net;
+    }
+    addAudit(`ORDER_${status}`, user.email, `${order.bookingReference}: Gross ₹${amount}, Commission (${commRate}%) ₹${commAmt}, Partner Net ₹${net}`);
+  } else {
+    addAudit(`ORDER_${status}`, user.email, `${order.bookingReference} -> ${status}`);
+  }
+
+  const customerUser = users.find((u) => u.id === order.userId);
+  pushCustomerNotification({
+    userId: order.userId,
+    userEmail: customerUser?.email || '',
+    title: `Booking ${order.bookingReference} ${status}`,
+    message: `${order.providerName || 'TripNest Partner'} updated "${order.title}" to ${status}.`,
+    type: status === 'CANCELLED' ? 'warning' : 'success',
+  });
+  io.emit('booking_status_changed', order);
+  res.json({ order, netEarningsAdded });
+}
+
+app.post('/api/partner/orders/:id/accept', (req, res) => updatePartnerOrderStatus(req, res, 'ACCEPTED'));
+app.post('/api/partner/orders/:id/reject', (req, res) => updatePartnerOrderStatus(req, res, 'CANCELLED'));
+app.post('/api/partner/orders/:id/start', (req, res) => updatePartnerOrderStatus(req, res, 'IN_PROGRESS'));
+app.post('/api/partner/orders/:id/complete', (req, res) => updatePartnerOrderStatus(req, res, 'COMPLETED'));
+
+// --- Admin Portal ---
+app.get('/api/admin/metrics', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const activeOrders = bookings.filter((b) => b.status !== 'CANCELLED');
+  const grossBookingValue = activeOrders.reduce((s, b) => s + Number(b.totalAmount || b.amount || 0), 0);
+  const platformCommission = activeOrders.reduce((s, b) => {
+    const amt = Number(b.totalAmount || b.amount || 0);
+    const comm = b.commissionAmount ?? Math.round((amt * getCommissionPercent(b.orderType)) / 100);
+    return s + comm;
+  }, 0);
+  const categoryVolume = bookings.reduce((acc, b) => {
+    acc[b.orderType] = (acc[b.orderType] || 0) + 1;
+    return acc;
+  }, {});
+  res.json({
+    financials: { grossBookingValue, platformCommission, partnerPayouts: grossBookingValue - platformCommission },
+    partners: {
+      total: partners.length,
+      active: partners.filter((p) => p.verificationStatus === 'VERIFIED').length,
+      pending: partners.filter((p) => p.verificationStatus === 'PENDING').length,
+    },
+    orders: {
+      total: bookings.length,
+      pending: bookings.filter((b) => b.status === 'PENDING').length,
+      completed: bookings.filter((b) => b.status === 'COMPLETED').length,
+    },
+    categoryVolume,
+    commissionRates,
+  });
+});
+
+app.get('/api/admin/partners', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const status = req.query.status;
+  const list = status ? partners.filter((p) => p.verificationStatus === status) : partners;
+  res.json({ partners: list });
+});
+
+app.post('/api/admin/partners/:id/verify', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const partner = partners.find((p) => p.id === req.params.id);
+  if (!partner) return res.status(404).json({ error: 'Partner not found' });
+  partner.verificationStatus = req.body?.status || 'VERIFIED';
+  partner.rejectionReason = req.body?.rejectionReason || '';
+  addAudit('PARTNER_VERIFIED', user.email, `${partner.businessName} -> ${partner.verificationStatus}`);
+  io.emit('partner_verification_result', partner);
+  res.json({ partner });
+});
+
+app.get('/api/admin/orders', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  let list = bookings;
+  if (req.query.orderType) list = list.filter((b) => b.orderType === req.query.orderType);
+  if (req.query.district) list = list.filter((b) => b.district === String(req.query.district).toLowerCase());
+  if (req.query.status) list = list.filter((b) => b.status === req.query.status);
+  res.json({ orders: list });
+});
+
+app.post('/api/admin/orders/:id/assign', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const order = bookings.find((b) => b.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  order.partnerId = req.body?.partnerId;
+  addAudit('ORDER_ASSIGNED', user.email, `Assigned ${order.bookingReference} to ${order.partnerId}`);
+  io.emit('new_incoming_request', order);
+  res.json({ order });
+});
+
+app.post('/api/admin/orders/:id/approve', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  const order = bookings.find((b) => b.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  order.status = 'CONFIRMED';
+  addAudit('ORDER_APPROVED', user.email, `Approved ${order.bookingReference}`);
+  io.emit('booking_status_changed', order);
+  res.json({ order });
+});
+
+app.put('/api/admin/commissions', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  commissionRates = { ...commissionRates, ...(req.body || {}) };
+  addAudit('COMMISSIONS_UPDATED', user.email, 'Updated platform commission rates');
+  res.json({ commissionRates });
+});
+
+app.get('/api/admin/audit-logs', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  res.json({ logs: auditLogs });
+});
+
+const geocodeCache = new Map();
+
+function haversineDistKm(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+app.get('/api/geocode', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const district = String(req.query.district || '').trim();
+  const biasLat = req.query.biasLat ? Number(req.query.biasLat) : null;
+  const biasLng = req.query.biasLng ? Number(req.query.biasLng) : null;
+  const limit = Math.min(15, Math.max(1, Number(req.query.limit || 12)));
+  if (!q) return res.json({ results: [] });
+
+  const cacheKey = `${q.toLowerCase()}|${district.toLowerCase()}|${biasLat?.toFixed(2) || ''}|${biasLng?.toFixed(2) || ''}`;
+  const cached = geocodeCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 600_000) {
+    return res.json({ results: cached.results.slice(0, limit) });
+  }
+
+  const results = [];
+  const hasBias = Number.isFinite(biasLat) && Number.isFinite(biasLng);
+  const fullQ = district && !q.toLowerCase().includes(district.toLowerCase()) ? `${q}, ${district}, Tamil Nadu, India` : `${q}, Tamil Nadu, India`;
+
+  // Optional Google Maps Geocoding API if configured
+  const gKey = process.env.GOOGLE_MAPS_API_KEY;
+  if (gKey) {
+    try {
+      const bounds = hasBias
+        ? `&bounds=${biasLat - 0.35},${biasLng - 0.35}|${biasLat + 0.35},${biasLng + 0.35}`
+        : '';
+      const gUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(fullQ)}&region=in${bounds}&key=${gKey}`;
+      const gRes = await fetch(gUrl).then((r) => r.json());
+      if (gRes?.status === 'OK' && Array.isArray(gRes.results)) {
+        for (const item of gRes.results.slice(0, limit)) {
+          const lat = item.geometry?.location?.lat;
+          const lng = item.geometry?.location?.lng;
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            const types = item.types || [];
+            const cat = types.includes('route') || types.includes('street_address') ? 'street' : types.includes('sublocality') || types.includes('neighborhood') ? 'locality' : 'place';
+            results.push({
+              id: `gmaps-${item.place_id || results.length}`,
+              name: item.formatted_address.split(',')[0].trim(),
+              subtitle: item.formatted_address.split(',').slice(1, 4).join(',').trim(),
+              category: cat,
+              district: district || 'tamil-nadu',
+              lat,
+              lng,
+              source: 'google_maps',
+              score: 95,
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // Parallel ArcGIS Suggest + ArcGIS Candidates + Nominatim (tight local town + general TN)
+  const vbLoose = hasBias ? `&viewbox=${biasLng - 0.35},${biasLat + 0.35},${biasLng + 0.35},${biasLat - 0.35}&bounded=0` : '';
+  const vbStrict = hasBias ? `&viewbox=${biasLng - 0.14},${biasLat + 0.14},${biasLng + 0.14},${biasLat - 0.14}&bounded=1` : '';
+  const arcExt = hasBias ? `&searchExtent=${biasLng - 0.18},${biasLat - 0.18},${biasLng + 0.18},${biasLat + 0.18}` : '';
+  const arcLoc = hasBias ? `&location=${biasLng},${biasLat}` : '';
+
+  const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(fullQ)}&addressdetails=1&dedupe=0&limit=10&countrycodes=in${vbLoose}`;
+  const nomLocalUrl = hasBias ? `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&addressdetails=1&dedupe=0&limit=12&countrycodes=in${vbStrict}` : null;
+  const arcSuggestUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest?text=${encodeURIComponent(q)}${arcLoc}${arcExt}&countryCode=IND&maxSuggestions=8&f=json`;
+  const arcCandUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(hasBias ? q : fullQ)}${arcLoc}&countryCode=IND&maxLocations=8&outFields=PlaceName,Place_addr,Type,Addr_type&f=json`;
+
+  const fetches = [
+    fetch(nomUrl, { headers: { Accept: 'application/json', 'User-Agent': 'TripNest-TravelApp/2.0' }, signal: AbortSignal.timeout(3800) }).then((r) => r.json()),
+    fetch(arcSuggestUrl, { signal: AbortSignal.timeout(3200) }).then((r) => r.json()),
+    fetch(arcCandUrl, { signal: AbortSignal.timeout(3200) }).then((r) => r.json()),
+  ];
+  if (nomLocalUrl) {
+    fetches.push(fetch(nomLocalUrl, { headers: { Accept: 'application/json', 'User-Agent': 'TripNest-TravelApp/2.0' }, signal: AbortSignal.timeout(3800) }).then((r) => r.json()));
+  }
+
+  const settled = await Promise.allSettled(fetches);
+  const nomOut = settled[0];
+  const arcSugOut = settled[1];
+  const arcCandOut = settled[2];
+  const nomLocalOut = settled[3];
+
+  const ql = q.toLowerCase();
+  const wantsRail = /rail|station|junction|train|\btnm\b|\bmas\b|\bmdu\b|\bcbe\b|\btpj\b/i.test(ql);
+  const wantsTemple = /temple|kovil|koil|arunachal|annamalai|meenakshi|murugan|shrine|sannathi/i.test(ql);
+  const wantsBus = /bus\s*stand|bus\s*terminus|cmbt/i.test(ql);
+
+  const classifyOsm = (cls, type, name) => {
+    if (cls === 'railway' || type === 'station' || /train\s*station|railway\s*station/i.test(`${type} ${name}`)) return 'railway';
+    if (type === 'place_of_worship' || /temple|kovil|koil|masjid|church/i.test(name)) return 'temple';
+    if (type === 'bus_station' || type === 'bus_stop' || /bus\s*station/i.test(String(type))) return 'bus';
+    if (cls === 'highway' || cls === 'StreetName' || cls === 'StreetAddress' || ['residential', 'tertiary', 'secondary', 'primary', 'trunk', 'unclassified', 'service', 'pedestrian', 'footway', 'road', 'street'].includes(type)) return 'street';
+    if (['suburb', 'neighbourhood', 'quarter', 'village', 'town', 'hamlet', 'city_district', 'Locality'].includes(type) || cls === 'place' || cls === 'Locality') return 'locality';
+    return 'place';
+  };
+
+  const pushOsm = (id, name, subtitle, lat, lng, cls, type, source, bonus = 0) => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !name) return;
+    if (lat < 7.5 || lat > 14.2 || lng < 76.0 || lng > 81.0) return; // keep within Tamil Nadu / Puducherry bounds
+    const cat = classifyOsm(cls, type, name);
+    let score = 45 + bonus;
+    const nl = name.toLowerCase();
+    if (nl === ql) score += 60;
+    else if (nl.startsWith(ql)) score += 35;
+    else if (nl.includes(ql.split(' ')[0])) score += 20;
+    if (wantsRail && cat === 'railway') score += 65;
+    if (wantsRail && cls === 'amenity' && type === 'police') score -= 45;
+    if (wantsTemple && cat === 'temple') score += 55;
+    if (wantsBus && cat === 'bus') score += 55;
+    if (hasBias) {
+      const dist = haversineDistKm(biasLat, biasLng, lat, lng);
+      if (dist <= 10) score += 115;
+      else if (dist <= 22) score += 65;
+      else if (dist <= 40) score += 15;
+      else if (dist > 45) score -= 45;
+    }
+    results.push({ id, name, subtitle: subtitle || (district ? `${district}, Tamil Nadu` : 'Tamil Nadu, India'), category: cat, district: district || 'tamil-nadu', lat, lng, source, score });
+  };
+
+  const ingestNominatim = (arr, bonus) => {
+    if (!Array.isArray(arr)) return;
+    arr.forEach((e, idx) => {
+      const parts = String(e.display_name || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const name = e.name || parts[0] || q;
+      const addrSub = parts.slice(1, 5).join(', ');
+      pushOsm(`nom-${e.place_id || idx}`, name, addrSub, parseFloat(e.lat), parseFloat(e.lon), e.class, e.type, 'nominatim', bonus);
+    });
+  };
+
+  const ingestArcCand = (candList, bonus) => {
+    if (!Array.isArray(candList)) return;
+    candList.forEach((c, idx) => {
+      const lat = Number(c.location?.y);
+      const lng = Number(c.location?.x);
+      const fullAddr = String(c.address || '').replace(/,\s*IND$/i, '');
+      const parts = fullAddr.split(',').map((x) => x.trim()).filter(Boolean);
+      const name = c.attributes?.PlaceName || parts[0] || q;
+      const sub = parts.slice(1, 5).join(', ') || String(c.attributes?.Place_addr || '');
+      const addrType = c.attributes?.Addr_type || 'PointAddress';
+      const subType = c.attributes?.Type || '';
+      pushOsm(`arc-${idx}-${lat.toFixed(4)}`, name, sub, lat, lng, addrType, subType, 'arcgis', bonus);
+    });
+  };
+
+  if (nomLocalOut?.status === 'fulfilled') ingestNominatim(nomLocalOut.value, 24);
+  if (nomOut?.status === 'fulfilled') ingestNominatim(nomOut.value, 0);
+  if (arcCandOut?.status === 'fulfilled') ingestArcCand(arcCandOut.value?.candidates, 22);
+
+  // Resolve ArcGIS partial-prefix street & POI suggestions via magicKey (fast parallel batch)
+  const sugItems = arcSugOut?.status === 'fulfilled' && Array.isArray(arcSugOut.value?.suggestions)
+    ? arcSugOut.value.suggestions.filter((sg) => sg.magicKey && !sg.isCollection).slice(0, 6)
+    : [];
+  if (sugItems.length > 0) {
+    const resolvedSugs = await Promise.allSettled(
+      sugItems.map((sg) =>
+        fetch(
+          `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(sg.text)}&magicKey=${encodeURIComponent(sg.magicKey)}&maxLocations=1&outFields=PlaceName,Place_addr,Type,Addr_type&f=json`,
+          { signal: AbortSignal.timeout(2200) }
+        ).then((r) => r.json())
+      )
+    );
+    resolvedSugs.forEach((rs) => {
+      if (rs.status === 'fulfilled') ingestArcCand(rs.value?.candidates, 28);
+    });
+  }
+
+  results.sort((a, b) => b.score - a.score);
+  const deduped = [];
+  for (const r of results) {
+    if (!deduped.some((d) => haversineDistKm(d.lat, d.lng, r.lat, r.lng) < 0.04 && d.name.toLowerCase() === r.name.toLowerCase())) {
+      deduped.push(r);
+    }
+  }
+  geocodeCache.set(cacheKey, { ts: Date.now(), results: deduped });
+  res.json({ results: deduped.slice(0, limit) });
+});
+
+app.get('/api/geocode/reverse', async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ error: 'Valid lat/lng required' });
+  try {
+    const u = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=17&addressdetails=1`;
+    const r = await fetch(u, { headers: { Accept: 'application/json', 'User-Agent': 'TripNest-TravelApp/2.0' }, signal: AbortSignal.timeout(3000) });
+    if (r.ok) {
+      const d = await r.json();
+      const parts = String(d.display_name || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const label = d.name || parts.slice(0, 2).join(', ') || `Pinned (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      return res.json({ name: label, address: parts.slice(0, 4).join(', '), lat, lng });
+    }
+  } catch {}
+  res.json({ name: `Pinned (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
+});
+
+server.listen(PORT, () => {
+  console.log(`TripNest backend running on http://localhost:${PORT}`);
+});
