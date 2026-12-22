@@ -1290,27 +1290,249 @@ app.post('/api/plan-trip', async (req, res) => {
   res.json({ success: true, plan: fallback, source: 'realistic-fallback-server' });
 });
 
+function compactPlanForPrompt(plan = {}) {
+  const days = Array.isArray(plan.days)
+    ? plan.days.map((d, idx) => ({
+        dayNumber: d.dayNumber || d.day || idx + 1,
+        theme: d.theme || d.title || `Day ${idx + 1}`,
+        activities: (d.activities || d.items || []).map((a) => ({
+          timeSlot: a.timeSlot || a.time || '09:00 AM',
+          placeName: a.placeName || a.title || 'Attraction',
+          category: a.category || 'Sightseeing',
+          description: a.description || '',
+          estimatedCostINR: Number(a.estimatedCostINR ?? a.estimated_cost ?? 0),
+        })),
+      }))
+    : [];
+  return {
+    tripTitle: plan.tripTitle || plan.title || '',
+    destination: plan.destination || '',
+    startLocation: plan.startLocation || plan.origin || 'Chennai',
+    totalEstimatedCostINR: Number(plan.totalEstimatedCostINR || 0),
+    summary: plan.summary || '',
+    weatherAndTravelTip: plan.weatherAndTravelTip || '',
+    recommendedTransportPlan: plan.recommendedTransportPlan || undefined,
+    recommendedStays: Array.isArray(plan.recommendedStays) ? plan.recommendedStays : [],
+    recommendedRestaurants: Array.isArray(plan.recommendedRestaurants) ? plan.recommendedRestaurants : [],
+    recommendedGuides: Array.isArray(plan.recommendedGuides) ? plan.recommendedGuides : [],
+    recommendedFacilities: Array.isArray(plan.recommendedFacilities) ? plan.recommendedFacilities : [],
+    days,
+  };
+}
+
+function buildRefinementPrompt(currentPlan = {}, instruction = '') {
+  const compact = compactPlanForPrompt(currentPlan);
+  return `You are TripNest's AI Travel Planner. The user reviewed the existing itinerary below and requested a change/suggestion.
+Inspect the existing itinerary carefully, check what conflicts or needs updating based on the user's suggestion, and return the COMPLETE updated itinerary JSON.
+
+Current itinerary JSON:
+${JSON.stringify(compact)}
+
+User suggestion to check & apply: "${instruction}"
+
+Strict rules:
+1. Check every day, timeSlot, activity, transport option, stay, restaurant, guide, and INR cost against "${instruction}".
+2. Apply all changes requested in "${instruction}" accurately (e.g. if asked to relax a day, reduce packed stops and keep a calm pace; if asked for street food/veg/restaurants, update meals and recommendedRestaurants; if asked for hidden gems, add authentic offbeat places; if asked to reduce budget, switch to affordable stays/food/transit; if asked to change transport/days/interests, update them).
+3. Preserve unaffected days and places intact.
+4. Recalculate totalEstimatedCostINR as the realistic sum of updated transport, stays, food, guides, and activities in INR.
+5. In "summary", clearly state in 1 sentence what was updated for "${instruction}".`;
+}
+
+function applySmartRefinement(currentPlan = {}, instruction = '') {
+  const plan = JSON.parse(JSON.stringify(currentPlan || {}));
+  const q = String(instruction || '').toLowerCase();
+  const dest = plan.destination || 'Destination';
+  const travelers = Math.max(1, Number(plan.travelers || 2));
+  const changes = [];
+
+  if (!Array.isArray(plan.days) || plan.days.length === 0) {
+    const base = buildItinerary({ ...plan, budget: plan.targetBudgetINR || plan.budgetINR || 15000 });
+    return { ...base, lastRefinement: instruction, refinementSummary: `Generated updated itinerary for "${instruction}".` };
+  }
+
+  // Normalize days structure
+  plan.days = plan.days.map((d, idx) => ({
+    ...d,
+    dayNumber: d.dayNumber || d.day || idx + 1,
+    activities: Array.isArray(d.activities) ? [...d.activities] : [],
+  }));
+
+  // 1. Specific day or pace relaxation
+  const dayMatch = q.match(/day\s*(\d+)/i);
+  const targetDayNum = dayMatch ? Number(dayMatch[1]) : null;
+  if (/relax|light|slow|chill|less\s*hectic|easy|rest/i.test(q)) {
+    plan.days = plan.days.map((d) => {
+      if (targetDayNum && d.dayNumber !== targetDayNum) return d;
+      const trimmed = d.activities.slice(0, Math.max(2, d.activities.length - 1)).map((a) => ({
+        ...a,
+        estimatedCostINR: Math.round(Number(a.estimatedCostINR || 0) * 0.85),
+      }));
+      trimmed.push({
+        timeSlot: '04:30 PM - 06:30 PM',
+        placeName: `${dest} Leisure Cafe & Scenic Sunset Walk`,
+        category: 'Leisure',
+        description: `Unwind with filter coffee and unhurried scenic views in ${dest}.`,
+        estimatedCostINR: 250 * travelers,
+      });
+      return { ...d, theme: `${d.theme || 'Exploring'} (Relaxed Pace)`, activities: trimmed };
+    });
+    changes.push(targetDayNum ? `Relaxed Day ${targetDayNum} schedule` : 'Adjusted itinerary to a relaxed pace');
+  }
+
+  // 2. Hidden gems / offbeat
+  if (/hidden\s*gem|offbeat|secret|uncrowded|less\s*crowded/i.test(q)) {
+    plan.days = plan.days.map((d) => {
+      if (targetDayNum && d.dayNumber !== targetDayNum) return d;
+      const hasGem = d.activities.some((a) => /hidden/i.test(String(a.category || '')) || /hidden|offbeat/i.test(String(a.placeName || '')));
+      if (!hasGem) {
+        d.activities.push({
+          timeSlot: '04:30 PM - 06:00 PM',
+          placeName: `${dest} Offbeat Hidden Viewpoint & Trail (Day ${d.dayNumber})`,
+          category: 'Hidden Gem',
+          description: `Quiet local spot away from tourist crowds in ${dest}.`,
+          estimatedCostINR: 150 * travelers,
+        });
+      }
+      return d;
+    });
+    changes.push('Added offbeat hidden gem stops');
+  }
+
+  // 3. Food / street food / vegetarian
+  if (/veg|vegetarian|street\s*food|food|dining|restaurant|cafe/i.test(q)) {
+    const isVeg = /veg|vegetarian/i.test(q);
+    const isStreet = /street\s*food/i.test(q);
+    const label = isVeg ? 'Pure Veg Regional Mess & Tiffin' : isStreet ? `${dest} Famous Street Food Walk` : `${dest} Local Culinary Stop`;
+    plan.recommendedRestaurants = [
+      {
+        name: isVeg ? `${dest} Sri Krishna Pure Veg Bhavan` : `${dest} Heritage Street Food Hub`,
+        cuisine: isVeg ? 'Pure Vegetarian South Indian' : 'Local Street Food & Regional',
+        area: `${dest} Market Road`,
+        estimatedCostForGroupINR: (isStreet ? 300 : 420) * travelers,
+        mustTryDish: isVeg ? 'Ghee Roast, Mini Tiffin & Filter Coffee' : 'Local Evening Snacks, Parotta & Hot Chai',
+        reason: `Updated per your suggestion: "${instruction}"`,
+      },
+      ...(Array.isArray(plan.recommendedRestaurants) ? plan.recommendedRestaurants.slice(0, 2) : []),
+    ];
+    plan.days = plan.days.map((d) => {
+      if (targetDayNum && d.dayNumber !== targetDayNum) return d;
+      const hasAdded = d.activities.some((a) => a.placeName === label);
+      if (!hasAdded) {
+        d.activities.push({
+          timeSlot: '06:30 PM - 08:00 PM',
+          placeName: label,
+          category: 'Food',
+          description: isVeg ? `Authentic pure vegetarian regional dining in ${dest}.` : `Popular local street food tasting in ${dest}.`,
+          estimatedCostINR: (isStreet ? 280 : 380) * travelers,
+        });
+      }
+      return d;
+    });
+    changes.push(isVeg ? 'Switched dining focus to Pure Veg' : isStreet ? 'Added famous street food spots' : 'Updated food & dining stops');
+  }
+
+  // 4. Transport change
+  if (/bike|scooter|train|bus|flight|cab|car|suv/i.test(q)) {
+    const mode = /bike|scooter/i.test(q) ? 'BIKE' : /train/i.test(q) ? 'TRAIN' : /flight/i.test(q) ? 'FLIGHT' : /bus/i.test(q) ? 'BUS' : /suv/i.test(q) ? 'SUV' : 'CAB';
+    const newT = mode === 'BIKE' ? Math.max(800, plan.days.length * 600) : mode === 'BUS' ? 1400 * travelers : mode === 'TRAIN' ? 1800 * travelers : mode === 'FLIGHT' ? 6800 * travelers : 3800 + plan.days.length * 600;
+    plan.recommendedTransportPlan = {
+      ...(plan.recommendedTransportPlan || {}),
+      modeCategory: mode === 'BUS' || mode === 'TRAIN' || mode === 'FLIGHT' ? 'Public Transport' : 'Individual Transport',
+      selectedMode: mode,
+      outboundSummary: `Updated transport to ${mode} between ${plan.startLocation || 'Origin'} and ${dest} per your suggestion.`,
+      estimatedTransportCostINR: newT,
+    };
+    changes.push(`Changed transport mode to ${mode}`);
+  }
+
+  // 5. Budget reduction or explicit budget target
+  const explicitNum = q.match(/(?:₹|rs\.?|inr|budget|to|under)?\s*(\d[\d,]{3,})/i);
+  const explicitBudget = explicitNum ? Number(explicitNum[1].replace(/,/g, '')) : null;
+  const isReduceBudget = /reduce|cheap|budget|lower|affordable|save|within\s*budget|cost/i.test(q);
+  if (isReduceBudget || explicitBudget) {
+    plan.days = plan.days.map((d) => ({
+      ...d,
+      activities: d.activities.map((a) => ({
+        ...a,
+        estimatedCostINR: Math.max(0, Math.round(Number(a.estimatedCostINR || 0) * 0.72)),
+      })),
+    }));
+    if (Array.isArray(plan.recommendedStays) && plan.recommendedStays.length > 0) {
+      plan.recommendedStays = plan.recommendedStays.map((s) => ({
+        ...s,
+        pricePerNightINR: Math.min(Number(s.pricePerNightINR || 2400), 1500),
+        highlights: 'Budget-friendly homestay / lodge option',
+      }));
+    }
+    if (plan.recommendedTransportPlan?.estimatedTransportCostINR) {
+      plan.recommendedTransportPlan.estimatedTransportCostINR = Math.round(Number(plan.recommendedTransportPlan.estimatedTransportCostINR) * 0.8);
+    }
+    changes.push('Optimized stays, transport & activities for a lower budget');
+  }
+
+  // 6. Luxury / adventure / family
+  if (/luxury|premium|upgrade/i.test(q)) {
+    if (Array.isArray(plan.recommendedStays)) {
+      plan.recommendedStays = plan.recommendedStays.map((s) => ({ ...s, pricePerNightINR: Math.max(Number(s.pricePerNightINR || 3500), 5500), highlights: 'Premium heritage/resort tier' }));
+    }
+    changes.push('Upgraded stay & experience tier');
+  }
+  if (/adventure|trek|hike/i.test(q)) {
+    plan.days[0].activities.push({
+      timeSlot: '06:30 AM - 09:00 AM',
+      placeName: `${dest} Guided Morning Ridge Trek`,
+      category: 'Sightseeing',
+      description: `Early-morning scenic ridge and nature trail in ${dest}.`,
+      estimatedCostINR: 500 * travelers,
+    });
+    changes.push('Added adventure trek activity');
+  }
+
+  // Recalculate totalEstimatedCostINR realistically
+  const daysActTotal = plan.days.reduce((s, d) => s + d.activities.reduce((s2, a) => s2 + Number(a.estimatedCostINR || 0), 0), 0);
+  const tCost = Number(plan.recommendedTransportPlan?.estimatedTransportCostINR || 0);
+  const stayNights = Math.max(0, plan.days.length - 1);
+  const stayRooms = Math.ceil(travelers / 2);
+  const stayCost = stayNights > 0 && Array.isArray(plan.recommendedStays) && plan.recommendedStays[0]
+    ? stayNights * stayRooms * Number(plan.recommendedStays[0].pricePerNightINR || 2200)
+    : 0;
+  const guideCost = Array.isArray(plan.recommendedGuides) && plan.recommendedGuides[0]
+    ? Number(plan.recommendedGuides[0].estimatedFeeINR || 0)
+    : 0;
+  const recalculated = Math.max(500, Math.round(daysActTotal + tCost + stayCost + guideCost));
+  plan.totalEstimatedCostINR = recalculated;
+
+  const summaryNote = changes.length > 0 ? changes.join('; ') : `Updated plan based on: "${instruction}"`;
+  plan.lastRefinement = instruction;
+  plan.refinementSummary = summaryNote;
+  plan.summary = `${summaryNote}. ${String(plan.summary || '').replace(/\s*\(Refined:.*?\)\s*/g, '')}`.trim();
+
+  const targetBudget = explicitBudget || Number(plan.targetBudgetINR || plan.budgetINR || recalculated);
+  return attachBudgetAssessment(plan, targetBudget);
+}
+
 app.post('/api/plan-trip/refine', async (req, res) => {
-  const currentPlan = req.body?.currentPlan || req.body?.currentItinerary || {};
+  const currentPlan = req.body?.currentPlan || req.body?.currentItinerary || req.body?.existingItinerary || {};
   const instruction = String(req.body?.instruction || '').trim();
   const targetBudget = Number(currentPlan.targetBudgetINR || currentPlan.budgetINR || req.body?.budget || 15000);
   try {
-    const refinePrompt = `You are updating an existing TripNest travel itinerary based on the user's request.
-Current itinerary JSON:
-${JSON.stringify(currentPlan, null, 2)}
-
-User refinement instruction: "${instruction}"
-
-Return the complete updated itinerary JSON matching the exact schema, preserving unaffected days/places while applying the user's changes accurately. Always recalculate totalEstimatedCostINR and item costs using real-world Indian market rates in INR without artificially capping to the user's target budget.`;
+    const refinePrompt = buildRefinementPrompt(currentPlan, instruction);
     const geminiResult = await generatePlanWithGemini(refinePrompt, getRequestGeminiKey(req));
     if (geminiResult?.plan) {
-      const plan = attachBudgetAssessment(geminiResult.plan, targetBudget);
+      const plan = attachBudgetAssessment(
+        {
+          ...geminiResult.plan,
+          lastRefinement: instruction,
+          refinementSummary: geminiResult.plan.summary || `Updated itinerary for: "${instruction}"`,
+        },
+        targetBudget
+      );
       return res.json({ success: true, plan, source: `${geminiResult.model}-server` });
     }
   } catch (err) {
     console.warn('Gemini /api/plan-trip/refine fallback:', err.message);
   }
-  const fallback = buildItinerary({ ...currentPlan, budget: targetBudget });
+  const fallback = applySmartRefinement({ ...currentPlan, targetBudgetINR: targetBudget }, instruction);
   res.json({ success: true, plan: fallback, source: 'realistic-fallback-server' });
 });
 
@@ -1344,22 +1566,29 @@ app.post('/api/ai/generate-itinerary', async (req, res) => {
 });
 
 app.post('/api/ai/refine-itinerary', async (req, res) => {
-  const current = req.body?.itinerary || req.body?.currentPlan || req.body || {};
+  const current = req.body?.itinerary || req.body?.currentPlan || req.body?.existingItinerary || req.body || {};
   const instruction = String(req.body?.instruction || req.body?.prompt || '').trim();
-  const targetBudget = Number(current.targetBudgetINR || current.budgetINR || 15000);
+  const targetBudget = Number(current.targetBudgetINR || current.budgetINR || current.budgetTotal || 15000);
   if (instruction) {
     try {
-      const refinePrompt = `You are updating an existing TripNest travel itinerary based on the user's request.\nCurrent itinerary JSON:\n${JSON.stringify(current, null, 2)}\n\nUser refinement instruction: "${instruction}"\n\nReturn the complete updated itinerary JSON matching the exact schema.`;
+      const refinePrompt = buildRefinementPrompt(current, instruction);
       const geminiResult = await generatePlanWithGemini(refinePrompt, getRequestGeminiKey(req));
       if (geminiResult?.plan) {
-        const plan = attachBudgetAssessment(geminiResult.plan, targetBudget);
+        const plan = attachBudgetAssessment(
+          {
+            ...geminiResult.plan,
+            lastRefinement: instruction,
+            refinementSummary: geminiResult.plan.summary || `Updated itinerary for: "${instruction}"`,
+          },
+          targetBudget
+        );
         return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
       }
     } catch (err) {
       console.warn('Gemini /api/ai/refine-itinerary fallback:', err.message);
     }
   }
-  const fallback = buildItinerary({ ...current, budget: targetBudget });
+  const fallback = applySmartRefinement({ ...current, targetBudgetINR: targetBudget }, instruction);
   res.json({ success: true, itinerary: fallback, plan: fallback, source: 'realistic-fallback-server' });
 });
 
