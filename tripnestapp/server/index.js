@@ -619,14 +619,46 @@ app.post('/api/wallet/topup', (req, res) => {
   res.json({ success: true, wallet: { balance: wallet.balance, currency: wallet.currency }, transaction, message: `Loaded ₹${amount.toLocaleString()} to wallet!` });
 });
 
-// --- AI & Planner (Realistic Cost + Gemini API) ---
+// --- AI & Planner (Realistic Cost + Strict Budget Validation + Gemini API) ---
+const PLANNER_SYSTEM_INSTRUCTION = `You are TripNest AI, a realistic and strict travel budget planner. Your primary goal is to generate an accurate, geographically sensible, real-world itinerary that strictly respects the user's given budget in INR (₹).
+
+STRICT BUDGET RULES:
+1. FIT THE GIVEN BUDGET WHENEVER FEASIBLE FOR THE DISTANCE & PLACE: Always plan the trip so \`total_estimated_cost\` fits cleanly WITHIN \`user_budget\` (ideally 85%–100% of \`user_budget\`) whenever the user's budget is enough to cover the realistic minimum transport, stay, food, and essentials for that route distance and destination. Scale hotel tier (budget lodge/hostel vs mid-range vs resort), dining tier (local mess vs standard restaurants), and paid activities to match the user's budget.
+2. REAL-WORLD PRICING FLOOR (NO FAKE ULTRA-LOW PRICES): Never invent fake, unrealistically low prices.
+3. MATH ACCURACY:
+   - Each activity in \`days[].activities[]\` must have a realistic \`estimatedCostINR\` for the group.
+   - Each day's \`day_total\` MUST equal the exact sum of its \`activities[].estimatedCostINR\`.
+   - \`cost_breakdown\` must contain 5 non-overlapping category totals in INR: \`transport\`, \`accommodation\`, \`food\`, \`activities_and_entry\`, \`local_commute_and_misc\` (never double-count intercity \`transport\`).
+   - \`total_estimated_cost\` (and \`totalEstimatedCostINR\`) MUST exactly equal \`cost_breakdown.transport + cost_breakdown.accommodation + cost_breakdown.food + cost_breakdown.activities_and_entry + cost_breakdown.local_commute_and_misc\`. Double-check your addition.
+4. BUDGET HANDLING LOGIC:
+   - Case A (OPTIMAL — Fits User Budget): \`total_estimated_cost\` is between 85% and 100% of \`user_budget\`. Set \`budget_status\` to "OPTIMAL", \`remaining_or_savings\` to \`user_budget - total_estimated_cost\`, \`shortfall\` to 0.
+   - Case B (INSUFFICIENT — Truly Too Low for Distance & Place): ONLY if \`user_budget\` is genuinely below the minimum realistic cost for the route distance, destination, days, travelers, and transport mode, set \`budget_status\` to "INSUFFICIENT", \`shortfall\` to \`total_estimated_cost - user_budget\`, \`remaining_or_savings\` to 0, and explain why based on the distance & place with practical cost-cutting options in \`budget_message\`.
+   - Case C (SURPLUS — Budget Much Higher Than Needed): If \`user_budget\` is noticeably higher than a comfortable realistic trip cost (\`total_estimated_cost\` < 85% of \`user_budget\`), DO NOT artificially pad or inflate prices. Set \`budget_status\` to "SURPLUS", \`remaining_or_savings\` to \`user_budget - total_estimated_cost\`, \`shortfall\` to 0.`;
+
 const PLAN_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
     tripTitle: { type: Type.STRING },
     destination: { type: Type.STRING },
     startLocation: { type: Type.STRING },
+    budget_status: { type: Type.STRING },
+    user_budget: { type: Type.NUMBER },
+    total_estimated_cost: { type: Type.NUMBER },
     totalEstimatedCostINR: { type: Type.NUMBER },
+    remaining_or_savings: { type: Type.NUMBER },
+    shortfall: { type: Type.NUMBER },
+    budget_message: { type: Type.STRING },
+    cost_breakdown: {
+      type: Type.OBJECT,
+      properties: {
+        transport: { type: Type.NUMBER },
+        accommodation: { type: Type.NUMBER },
+        food: { type: Type.NUMBER },
+        activities_and_entry: { type: Type.NUMBER },
+        local_commute_and_misc: { type: Type.NUMBER },
+      },
+      required: ['transport', 'accommodation', 'food', 'activities_and_entry', 'local_commute_and_misc'],
+    },
     summary: { type: Type.STRING },
     weatherAndTravelTip: { type: Type.STRING },
     recommendedRestaurants: {
@@ -715,6 +747,7 @@ const PLAN_RESPONSE_SCHEMA = {
         properties: {
           dayNumber: { type: Type.INTEGER },
           theme: { type: Type.STRING },
+          day_total: { type: Type.NUMBER },
           activities: {
             type: Type.ARRAY,
             items: {
@@ -730,11 +763,11 @@ const PLAN_RESPONSE_SCHEMA = {
             },
           },
         },
-        required: ['dayNumber', 'theme', 'activities'],
+        required: ['dayNumber', 'theme', 'activities', 'day_total'],
       },
     },
   },
-  required: ['tripTitle', 'totalEstimatedCostINR', 'days'],
+  required: ['tripTitle', 'budget_status', 'total_estimated_cost', 'totalEstimatedCostINR', 'cost_breakdown', 'days'],
 };
 
 const GEMINI_PLANNER_MODELS = [
@@ -832,7 +865,23 @@ const CITY_COORDS = {
   trivandrum: [8.5241, 76.9366],
   jaipur: [26.9124, 75.7873],
   ladakh: [34.1526, 77.5771],
+  leh: [34.1526, 77.5771],
   varanasi: [25.3176, 82.9739],
+  mumbai: [19.076, 72.8777],
+  delhi: [28.6139, 77.209],
+  hyderabad: [17.385, 78.4867],
+  kolkata: [22.5726, 88.3639],
+  manali: [32.2432, 77.1892],
+  shimla: [31.1048, 77.1734],
+  srinagar: [34.0837, 74.7973],
+  kashmir: [34.0837, 74.7973],
+  andaman: [11.6234, 92.7265],
+  udaipur: [24.5854, 73.7125],
+  mysore: [12.2958, 76.6394],
+  alleppey: [9.4981, 76.3388],
+  wayanad: [11.6854, 76.132],
+  hampi: [15.335, 76.46],
+  tirupati: [13.6288, 79.4192],
 };
 
 const DIRECT_AIRPORT_CITIES = {
@@ -994,10 +1043,30 @@ function estimateOneWayKm(origin, destination, originCoords = null, destCoords =
   return 18;
 }
 
+function resolveDaysCount(payload = {}) {
+  const raw = Array.isArray(payload.days)
+    ? payload.days.length
+    : Number(payload.days ?? payload.durationDays ?? 3);
+  return Math.max(1, Math.min(14, Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 3));
+}
+
+function resolveTransportModePair(payload = {}) {
+  const tm = String(payload.transportMode || payload.recommendedTransportPlan?.selectedMode || '').toLowerCase();
+  const hasCat = Boolean(payload.transportCategory);
+  let transportCategory = String(payload.transportCategory || 'public').toLowerCase();
+  if (!hasCat && tm) {
+    transportCategory = /bus|train|flight|rail|air/.test(tm) ? 'public' : 'individual';
+  }
+  const defaultSub = transportCategory === 'public' ? 'bus' : 'cab';
+  const subMode = String(payload.transportSubMode || (tm || defaultSub)).toLowerCase();
+  const isOwnVehicle = transportCategory === 'individual' && (subMode === 'private_car' || subMode === 'bike');
+  return { transportCategory, subMode, isOwnVehicle };
+}
+
 function calcOwnVehicleFuelCost(payload = {}) {
   const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
   const destination = String(payload.destination || payload.to || 'Ooty').trim();
-  const days = Math.max(1, Math.min(14, Number(payload.days || payload.durationDays || 3)));
+  const days = resolveDaysCount(payload);
   const subMode = String(payload.transportSubMode || 'private_car').toLowerCase();
   const isBike = subMode === 'bike';
   const oneWayKm = estimateOneWayKm(origin, destination);
@@ -1023,17 +1092,84 @@ function calcOwnVehicleFuelCost(payload = {}) {
   };
 }
 
+function estimateMinimumTripBudget(payload = {}) {
+  const destination = String(payload.destination || payload.to || 'Ooty').trim();
+  const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
+  const days = resolveDaysCount(payload);
+  const travelers = Math.max(1, Number(payload.travelers || payload.people || 2) || 2);
+  const nights = Math.max(0, days - 1);
+  const rooms = travelers <= 3 ? 1 : Math.ceil(travelers / 2);
+  const includeStays = payload.includeStays !== false;
+  const includeRestaurants = payload.includeRestaurants !== false;
+  const { transportCategory, subMode, isOwnVehicle } = resolveTransportModePair(payload);
+
+  const sameCity = origin.toLowerCase().split(',')[0].trim() === destination.toLowerCase().split(',')[0].trim();
+  const oneWayKm = sameCity ? 15 : estimateOneWayKm(origin, destination);
+  const dl = destination.toLowerCase();
+  const placeTier = /ladakh|leh|andaman|lakshadweep|spiti|kashmir|gulmarg|srinagar|darjeeling|gangtok/i.test(dl)
+    ? 'remote'
+    : /ooty|nilgiri|munnar|kodaikanal|coorg|goa|manali|shimla|mumbai|delhi|jaipur|udaipur|valparai|yercaud/i.test(dl)
+      ? 'hill_resort'
+      : 'standard';
+
+  let minTransport = 0;
+  if (isOwnVehicle) {
+    minTransport = calcOwnVehicleFuelCost(payload).totalTransportCost;
+  } else if (transportCategory === 'public') {
+    if (subMode === 'flight') {
+      minTransport = oneWayKm < 110 ? Math.max(150, Math.round(oneWayKm * 2)) * travelers : Math.max(4800, Math.round(oneWayKm * 3.8) * 2) * travelers;
+    } else if (subMode === 'train') {
+      minTransport = Math.max(100, Math.round(oneWayKm * 0.42)) * 2 * travelers;
+    } else {
+      minTransport = Math.max(100, Math.round(oneWayKm * 0.78)) * 2 * travelers;
+    }
+  } else {
+    const ratePerKm = subMode === 'tempo' ? 24 : subMode === 'suv' ? 17 : 13;
+    minTransport = Math.round(Math.max(oneWayKm * 2, 80 * days) * ratePerKm);
+  }
+
+  const minStayPerNight = nights <= 0 || !includeStays ? 0 : placeTier === 'remote' ? 1100 : placeTier === 'hill_resort' ? 800 : 600;
+  const minAccommodation = nights * rooms * minStayPerNight;
+  const minFood = !includeRestaurants ? 0 : days * travelers * (placeTier === 'remote' ? 300 : 220);
+  const minActivities = days * travelers * (placeTier === 'remote' ? 100 : 40);
+  const minLocalCommute = transportCategory === 'individual' ? days * 100 : days * Math.max(80, travelers * 60);
+  const minTotal = minTransport + minAccommodation + minFood + minActivities + minLocalCommute;
+
+  return {
+    origin,
+    destination,
+    oneWayKm,
+    days,
+    nights,
+    rooms,
+    travelers,
+    placeTier,
+    transportCategory,
+    subMode,
+    isOwnVehicle,
+    minStayPerNight,
+    minTransport,
+    minAccommodation,
+    minFood,
+    minActivities,
+    minLocalCommute,
+    minTotal,
+  };
+}
+
 function buildRealisticPrompt(payload = {}) {
   const destination = String(payload.destination || payload.to || 'Ooty').trim();
   const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
-  const days = Math.max(1, Math.min(14, Number(payload.days || payload.durationDays || 3)));
+  const days = resolveDaysCount(payload);
   const budget = Math.max(100, Number(payload.budget || payload.budgetINR || payload.targetBudgetINR || 15000));
   const travelers = Math.max(1, Number(payload.travelers || payload.people || 2));
   const travelStyle = String(payload.travelStyle || 'Balanced');
   const interests = String(payload.interests || 'local highlights, food, scenic spots');
-  const transportCategory = String(payload.transportCategory || 'public').toLowerCase();
-  const transportSubMode = String(payload.transportSubMode || (transportCategory === 'public' ? 'bus' : 'cab'));
+  const { transportCategory, subMode: transportSubMode, isOwnVehicle } = resolveTransportModePair(payload);
   const travelDate = String(payload.travelDate || '');
+  const nights = Math.max(0, days - 1);
+  const sameCity = origin.toLowerCase().split(',')[0].trim() === destination.toLowerCase().split(',')[0].trim();
+  const oneWayKm = sameCity ? 15 : estimateOneWayKm(origin, destination);
   const includeRestaurants = payload.includeRestaurants !== false;
   const includeStays = payload.includeStays !== false;
   const includeGuides = payload.includeGuides !== false;
@@ -1041,26 +1177,27 @@ function buildRealisticPrompt(payload = {}) {
   const selectedFacilities = Array.isArray(payload.selectedFacilities) && payload.selectedFacilities.length > 0
     ? payload.selectedFacilities
     : ['Cab & Bike Taxi', 'Verified Hotels & Stays', 'Verified Restaurants & Dining', 'Govt. Certified Local Guides', 'Downloaded Offline Google Maps', '24/7 AI Companion & Support'];
-  const isOwnVehicle = transportCategory === 'individual' && (transportSubMode === 'private_car' || transportSubMode === 'bike');
   const ownFuel = isOwnVehicle ? calcOwnVehicleFuelCost(payload) : null;
   const ownVehicleRule = ownFuel
-    ? `\n- OWN VEHICLE FUEL CALCULATION REQUIRED: Using ${payload.ownVehicleModel || transportSubMode} (${ownFuel.mileage} km/L) at ₹${ownFuel.fuelPrice}/L over ~${ownFuel.totalKm} km (${ownFuel.oneWayKm} km × 2 + ${ownFuel.localKm} km local): exact Fuel Cost ₹${ownFuel.fuelCost} (${ownFuel.liters}L) + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost} = Total Transport ₹${ownFuel.totalTransportCost}. Use ₹${ownFuel.totalTransportCost} in recommendedTransportPlan.estimatedTransportCostINR and totalEstimatedCostINR.`
+    ? `\n- OWN VEHICLE FUEL CALCULATION REQUIRED: Using ${payload.ownVehicleModel || transportSubMode} (${ownFuel.mileage} km/L) at ₹${ownFuel.fuelPrice}/L over ~${ownFuel.totalKm} km (${ownFuel.oneWayKm} km × 2 + ${ownFuel.localKm} km local): exact Fuel Cost ₹${ownFuel.fuelCost} (${ownFuel.liters}L) + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost} = Total Transport ₹${ownFuel.totalTransportCost}. Use ₹${ownFuel.totalTransportCost} in recommendedTransportPlan.estimatedTransportCostINR and cost_breakdown.transport.`
     : '';
   const restaurantRule = includeRestaurants
-    ? `- Populate "recommendedRestaurants" with 2 to 4 realistic local dining options near ${destination}${payload.restaurantPreference ? ` matching "${payload.restaurantPreference}"` : ''} with real INR costs.`
+    ? `- Populate "recommendedRestaurants" with 2 to 4 realistic local dining options near ${destination}${payload.restaurantPreference ? ` matching "${payload.restaurantPreference}"` : ''} suited to the ₹${budget} budget.`
     : '- Return an empty array [] for "recommendedRestaurants".';
   const stayRule = includeStays
-    ? `- Populate "recommendedStays" with realistic actual hotel/homestay per-night tariffs in INR in ${destination}${payload.stayPreference ? ` matching "${payload.stayPreference}"` : ''} (do not artificially lower prices to fit the customer's budget).`
+    ? `- Populate "recommendedStays" with realistic hotel/homestay/lodge per-night tariffs in INR in ${destination}${payload.stayPreference ? ` matching "${payload.stayPreference}"` : ''} suited to the ₹${budget} budget (budget lodge/hostel/dorm if budget is modest, mid-range/resort if budget allows).`
     : '- Return an empty array [] for "recommendedStays".';
   const guideRule = includeGuides
-    ? `- Populate "recommendedGuides" with 1 to 3 local certified guide options for ${destination}${payload.guidePreference ? ` matching "${payload.guidePreference}"` : ''} with real INR fees.`
+    ? `- Populate "recommendedGuides" with 0 to 2 local guide options for ${destination}${payload.guidePreference ? ` matching "${payload.guidePreference}"` : ''} (if budget is modest/tight, use 0 fee self-guided option or omit paid guides so essential travel & stay fit the budget).`
     : '- Return an empty array [] for "recommendedGuides".';
   const facilityRule = includeFacilities
-    ? `- Populate "recommendedFacilities" with helpful TripNest services from (${selectedFacilities.join(', ')}) and estimated INR costs.`
+    ? `- Populate "recommendedFacilities" with helpful TripNest services from (${selectedFacilities.join(', ')}) and realistic INR costs (keep 0 for free services like Offline Maps / 24x7 Support or tight budgets).`
     : '- Return an empty array [] for "recommendedFacilities".';
 
   return `Create a realistic, geographically sensible ${days}-day travel itinerary for "${destination}" starting from "${origin}"${travelDate ? ` departing on ${travelDate}` : ''} for ${travelers} traveler(s).
-(Customer reference budget: ₹${budget} INR — DO NOT force, shrink, or cap prices to fit this target.)
+Route Distance: ~${oneWayKm} km one-way (~${oneWayKm * 2} km round trip).
+Duration: ${days} day(s), ${nights} night(s).
+Target User Budget (user_budget): ₹${budget} INR.
 Travel style: ${travelStyle}.
 Transport: ${transportCategory} (${transportSubMode}).
 Focus on: ${interests}.${ownVehicleRule}
@@ -1068,34 +1205,203 @@ Focus on: ${interests}.${ownVehicleRule}
 Guidelines:
 - Group nearby attractions together in each day so travel time makes sense.
 - Include realistic time slots, real places/neighborhoods in ${destination}, helpful 1-2 sentence descriptions, category ("Sightseeing", "Food", "Transit", "Hidden Gem", or "Leisure"), and realistic estimatedCostINR for the group.
+- Set each day's "day_total" to the exact sum of its activities' estimatedCostINR.
 - Populate "recommendedTransportPlan" with realistic round-trip intercity + local transit options and estimatedTransportCostINR.
 ${stayRule}
 ${restaurantRule}
 ${guideRule}
 ${facilityRule}
-- REALITY PRICING RULE: Calculate ALL prices strictly from real-world current market rates in India (actual intercity bus/train/flight/cab fares, real hotel tariffs for ${Math.max(0, days - 1)} night(s) and ${Math.ceil(travelers / 2)} room(s), realistic meals for ${travelers} traveler(s), local guide fees, and entry tickets). NEVER compress or adjust costs to match the customer's ₹${budget} INR reference budget. Set totalEstimatedCostINR to the true realistic total cost in INR.`;
+- GEMINI FULL BUDGET & REALITY PRICING RULES:
+  1) Calculate ALL costs yourself using real-world Indian local rates for ${origin} → ${destination} (~${oneWayKm} km one-way, ${days} day(s), ${nights} night(s), ${travelers} traveler(s), mode: ${transportSubMode}).
+  2) FIT THE USER BUDGET WHENEVER FEASIBLE: Choose realistic tier options (e.g. SETC/state bus or sleeper train, ₹500–₹900/night budget lodges/hostels/shared rooms, local mess/tiffin meals, and affordable/free sights) whenever needed so \`total_estimated_cost\` fits cleanly WITHIN ₹${budget} INR ("OPTIMAL" at 85%–100%, or "SURPLUS" if comfortably under 85% without padding prices).
+  3) ONLY mark \`budget_status\` as "INSUFFICIENT" if ₹${budget} INR is genuinely impossible even at minimum real-world Indian market costs for this distance, destination, days, travelers, and transport mode — in that case set realistic minimum prices, exact \`shortfall\`, and explain clearly in \`budget_message\` why it falls short and how to cut costs.
+  4) Ensure "cost_breakdown" sums EXACTLY to "total_estimated_cost" and "totalEstimatedCostINR".`;
 }
 
-function attachBudgetAssessment(plan, targetBudgetINR) {
-  const estimated = Math.round(Number(plan.totalEstimatedCostINR || 0));
-  const target = Math.max(0, Math.round(Number(targetBudgetINR || 0)));
-  const isBudgetSufficient = target > 0 ? estimated <= target : true;
-  const budgetDifferenceINR = Math.abs(target - estimated);
+function validateAndReconcilePlanBudget(plan = {}, targetBudgetINR = 0, options = {}) {
+  const mergedPayload = { ...plan, ...options };
+  const origin = String(mergedPayload.startLocation || mergedPayload.origin || mergedPayload.from || 'Chennai').trim();
+  const destination = String(mergedPayload.destination || mergedPayload.to || 'Ooty').trim();
+  const daysCount = resolveDaysCount(mergedPayload);
+  const sameCity = origin.toLowerCase().split(',')[0].trim() === destination.toLowerCase().split(',')[0].trim();
+  const oneWayKm = sameCity ? 15 : estimateOneWayKm(origin, destination);
+  const userBudget = Math.max(
+    0,
+    Math.round(Number(targetBudgetINR || plan.user_budget || plan.targetBudgetINR || plan.budgetINR || 0))
+  );
+  const travelers = Math.max(1, Number(mergedPayload.travelers || mergedPayload.people || 2) || 2);
+  const { isOwnVehicle } = resolveTransportModePair(mergedPayload);
+  const ownFuel = isOwnVehicle ? calcOwnVehicleFuelCost(mergedPayload) : null;
+  const includeStays = options.includeStays !== false && plan.includeStays !== false;
+  const includeRestaurants = options.includeRestaurants !== false && plan.includeRestaurants !== false;
+  const includeGuides = options.includeGuides !== false && plan.includeGuides !== false;
+  const includeFacilities = options.includeFacilities !== false && plan.includeFacilities !== false;
+
+  const rawDays = Array.isArray(plan.days) ? plan.days : [];
+  const normalizedDays = rawDays.map((d, idx) => {
+    const acts = (Array.isArray(d.activities) ? d.activities : []).map((a) => ({
+      ...a,
+      estimatedCostINR: Math.max(0, Math.round(Number(a.estimatedCostINR ?? a.estimated_cost ?? 0))),
+    }));
+    const dayTotal = acts.reduce((sum, a) => sum + a.estimatedCostINR, 0);
+    return {
+      ...d,
+      dayNumber: d.dayNumber || d.day || idx + 1,
+      day: d.day || d.dayNumber || idx + 1,
+      activities: acts,
+      day_total: dayTotal,
+      dayTotalINR: dayTotal,
+    };
+  });
+
+  const daysTotalSum = normalizedDays.reduce((sum, d) => sum + d.day_total, 0);
+  const foodFromDays = normalizedDays.reduce(
+    (sum, d) =>
+      sum +
+      d.activities.reduce(
+        (s2, a) => (/food|dining|meal|lunch|dinner|breakfast/i.test(String(a.category || '')) ? s2 + a.estimatedCostINR : s2),
+        0
+      ),
+    0
+  );
+  const rawCb = plan.cost_breakdown || {};
+  let transportVal = Math.max(
+    0,
+    Math.round(Number(rawCb.transport ?? plan.recommendedTransportPlan?.estimatedTransportCostINR ?? 0))
+  );
+  if (ownFuel) transportVal = ownFuel.totalTransportCost;
+
+  const localTransitFromDays = normalizedDays.reduce(
+    (sum, d) =>
+      sum +
+      d.activities.reduce((s2, a) => {
+        if (!/transit|commute|transport/i.test(String(a.category || ''))) return s2;
+        if (transportVal > 0 && Math.abs(a.estimatedCostINR - transportVal) <= Math.max(50, transportVal * 0.1)) return s2;
+        return s2 + a.estimatedCostINR;
+      }, 0),
+    0
+  );
+  const sightseeingFromDays = normalizedDays.reduce(
+    (sum, d) =>
+      sum +
+      d.activities.reduce((s2, a) => {
+        const cat = String(a.category || '');
+        if (/food|dining|meal|lunch|dinner|breakfast|transit|commute|transport/i.test(cat)) return s2;
+        return s2 + a.estimatedCostINR;
+      }, 0),
+    0
+  );
+
+  const nights = Math.max(0, normalizedDays.length - 1);
+  const rooms = travelers <= 3 ? 1 : Math.ceil(travelers / 2);
+  const stayPricePerNight = Number(plan.recommendedStays?.[0]?.pricePerNightINR || 0);
+  const derivedStayCost = nights > 0 && includeStays && stayPricePerNight > 0 ? nights * rooms * stayPricePerNight : 0;
+  const accommodationVal =
+    !includeStays || nights <= 0
+      ? 0
+      : rawCb.accommodation !== undefined
+        ? Math.max(0, Math.round(Number(rawCb.accommodation)))
+        : derivedStayCost;
+
+  const foodVal = !includeRestaurants
+    ? 0
+    : rawCb.food !== undefined
+      ? Math.max(0, Math.round(Number(rawCb.food)))
+      : foodFromDays;
+
+  const guideFee = includeGuides ? Math.max(0, Math.round(Number(plan.recommendedGuides?.[0]?.estimatedFeeINR || 0))) : 0;
+  const facilityFee = includeFacilities && Array.isArray(plan.recommendedFacilities)
+    ? plan.recommendedFacilities.reduce((s, f) => s + Math.max(0, Math.round(Number(f.estimatedCostINR || 0))), 0)
+    : 0;
+  let activitiesVal =
+    rawCb.activities_and_entry !== undefined
+      ? Math.max(0, Math.round(Number(rawCb.activities_and_entry)))
+      : sightseeingFromDays + guideFee + facilityFee;
+  const localMiscVal =
+    rawCb.local_commute_and_misc !== undefined
+      ? Math.max(0, Math.round(Number(rawCb.local_commute_and_misc)))
+      : localTransitFromDays;
+
+  if (daysTotalSum > 0 && transportVal + accommodationVal + foodVal + activitiesVal + localMiscVal === 0) {
+    activitiesVal = daysTotalSum;
+  }
+
+  const cost_breakdown = {
+    transport: transportVal,
+    accommodation: accommodationVal,
+    food: foodVal,
+    activities_and_entry: activitiesVal,
+    local_commute_and_misc: localMiscVal,
+  };
+  const actualTotal = Object.values(cost_breakdown).reduce((sum, val) => sum + val, 0);
+
+  let budget_status = 'OPTIMAL';
+  let shortfall = 0;
+  let remaining_or_savings = 0;
+  if (userBudget > 0) {
+    if (actualTotal > userBudget) {
+      budget_status = 'INSUFFICIENT';
+      shortfall = actualTotal - userBudget;
+      remaining_or_savings = 0;
+    } else if (actualTotal < userBudget * 0.85) {
+      budget_status = 'SURPLUS';
+      remaining_or_savings = userBudget - actualTotal;
+      shortfall = 0;
+    } else {
+      budget_status = 'OPTIMAL';
+      remaining_or_savings = userBudget - actualTotal;
+      shortfall = 0;
+    }
+  }
+
+  const aiMessage = String(plan.budget_message || '').trim();
+  const aiStatus = String(plan.budget_status || '').toUpperCase();
+  const fallbackMessage =
+    budget_status === 'INSUFFICIENT'
+      ? `For ${origin} → ${destination} (~${oneWayKm} km one-way, ${daysCount} day(s), ${travelers} traveler(s)), estimated realistic costs total ₹${actualTotal.toLocaleString('en-IN')}, which is ₹${shortfall.toLocaleString('en-IN')} above your ₹${userBudget.toLocaleString('en-IN')} budget.`
+      : budget_status === 'SURPLUS'
+        ? `Realistic plan for ${destination} (~${oneWayKm} km from ${origin}) totals ₹${actualTotal.toLocaleString('en-IN')}, saving ₹${remaining_or_savings.toLocaleString('en-IN')} from your ₹${userBudget.toLocaleString('en-IN')} budget.`
+        : `Planned within your ₹${userBudget.toLocaleString('en-IN')} budget for ${destination} (~${oneWayKm} km): total ₹${actualTotal.toLocaleString('en-IN')} with a ₹${remaining_or_savings.toLocaleString('en-IN')} buffer.`;
+
+  const budget_message = aiMessage && (!aiStatus || aiStatus === budget_status) ? aiMessage : fallbackMessage;
+
+  const isBudgetSufficient = budget_status !== 'INSUFFICIENT';
+  const budgetDifferenceINR = budget_status === 'INSUFFICIENT' ? shortfall : remaining_or_savings;
   const budgetStatusMessage =
-    target > 0
-      ? isBudgetSufficient
-        ? `Budget sufficient! ₹${budgetDifferenceINR.toLocaleString('en-IN')} remaining within your ₹${target.toLocaleString('en-IN')} budget.`
-        : `Budget insufficient! Realistic cost (₹${estimated.toLocaleString('en-IN')}) exceeds your ₹${target.toLocaleString('en-IN')} budget by ₹${budgetDifferenceINR.toLocaleString('en-IN')}.`
-      : `Realistic estimated cost: ₹${estimated.toLocaleString('en-IN')}.`;
+    userBudget > 0
+      ? budget_status === 'INSUFFICIENT'
+        ? `Budget insufficient! You need ₹${shortfall.toLocaleString('en-IN')} more for a realistic trip.`
+        : budget_status === 'SURPLUS'
+          ? `Great news! You save ₹${remaining_or_savings.toLocaleString('en-IN')} on this trip.`
+          : `Perfect match! Plan fits within your budget with ₹${remaining_or_savings.toLocaleString('en-IN')} buffer.`
+      : `Realistic estimated cost: ₹${actualTotal.toLocaleString('en-IN')}.`;
+
+  const recommendedTransportPlan = plan.recommendedTransportPlan
+    ? { ...plan.recommendedTransportPlan, estimatedTransportCostINR: cost_breakdown.transport }
+    : plan.recommendedTransportPlan;
 
   return {
     ...plan,
-    targetBudgetINR: target || estimated,
-    totalEstimatedCostINR: estimated,
+    days: normalizedDays,
+    recommendedTransportPlan,
+    routeDistanceKm: oneWayKm,
+    cost_breakdown,
+    budget_status,
+    user_budget: userBudget || actualTotal,
+    total_estimated_cost: actualTotal,
+    remaining_or_savings,
+    shortfall,
+    budget_message,
+    targetBudgetINR: userBudget || actualTotal,
+    totalEstimatedCostINR: actualTotal,
     isBudgetSufficient,
     budgetDifferenceINR,
     budgetStatusMessage,
   };
+}
+
+function attachBudgetAssessment(plan, targetBudgetINR, options = {}) {
+  return validateAndReconcilePlanBudget(plan, targetBudgetINR, options);
 }
 
 function resolveGeminiApiKey(customKey = '') {
@@ -1120,6 +1426,7 @@ async function generatePlanWithGemini(promptText, customKey = '') {
         model,
         contents: promptText,
         config: {
+          systemInstruction: PLANNER_SYSTEM_INSTRUCTION,
           responseMimeType: 'application/json',
           responseSchema: PLAN_RESPONSE_SCHEMA,
           httpOptions: { timeout: perModelTimeout },
@@ -1137,46 +1444,133 @@ async function generatePlanWithGemini(promptText, customKey = '') {
 function buildItinerary(payload = {}) {
   const destination = String(payload.destination || payload.to || 'Ooty').trim();
   const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
-  const days = Math.max(1, Math.min(14, Number(payload.days || payload.durationDays || 3)));
+  const days = resolveDaysCount(payload);
   const targetBudget = Math.max(100, Number(payload.budget || payload.budgetINR || payload.targetBudgetINR || 15000));
   const travelers = Math.max(1, Number(payload.travelers || payload.people || 2));
   const nights = Math.max(0, days - 1);
-  const rooms = Math.ceil(travelers / 2);
-  const transportCategory = String(payload.transportCategory || 'public').toLowerCase();
-  const subMode = String(payload.transportSubMode || (transportCategory === 'public' ? 'bus' : 'cab')).toLowerCase();
-  const isOwnVehicle = transportCategory === 'individual' && (subMode === 'private_car' || subMode === 'bike');
+  const { transportCategory, subMode, isOwnVehicle } = resolveTransportModePair(payload);
   const ownFuel = isOwnVehicle ? calcOwnVehicleFuelCost(payload) : null;
 
-  const oneWayKm = estimateOneWayKm(origin, destination);
-  const transportPerPerson = subMode === 'flight' ? 6800 : subMode === 'train' ? Math.max(450, Math.round(oneWayKm * 1.55)) * 2 : subMode === 'bus' ? Math.max(350, Math.round(oneWayKm * 1.3)) * 2 : 0;
-  const transportCost = ownFuel
-    ? ownFuel.totalTransportCost
+  const floor = estimateMinimumTripBudget(payload);
+  const rooms = floor.rooms;
+  const standardTransport = floor.isOwnVehicle
+    ? floor.minTransport
     : transportCategory === 'public'
-      ? transportPerPerson * travelers + days * 250 * travelers
-      : Math.round(oneWayKm * 2 * (subMode === 'suv' ? 20 : subMode === 'tempo' ? 28 : 15)) + days * 600;
-  const stayPerNight = nights > 0 && payload.includeStays !== false ? 2800 : 0;
-  const stayCost = nights * rooms * stayPerNight;
-  const foodCost = payload.includeRestaurants === false ? 0 : days * travelers * 850;
-  const guideCost = payload.includeGuides === false ? 0 : Math.min(days, 2) * 1500;
-  const activitiesCost = days * travelers * 450;
-  const subtotal = transportCost + stayCost + foodCost + guideCost + activitiesCost;
-  const contingency = Math.round(subtotal * 0.08);
-  const realisticTotal = subtotal + contingency;
+      ? Math.round(floor.minTransport * 1.25)
+      : Math.round(floor.minTransport * 1.15);
 
-  const dayList = Array.from({ length: days }, (_, idx) => ({
-    dayNumber: idx + 1,
-    day: idx + 1,
-    theme: `Exploring ${destination}`,
-    title: `Day ${idx + 1}: Exploring ${destination}`,
-    summary: `Curated ${destination} heritage, nature, and local dining schedule.`,
-    hidden_gem: `${destination} Hidden Viewpoint & Local Artisan Lane`,
-    activities: [
-      { timeSlot: '08:30 AM - 11:00 AM', time: '08:30 AM', placeName: `Morning Heritage & Scenic Visit in ${destination}`, title: `Morning Heritage & Scenic Visit in ${destination}`, category: 'Sightseeing', description: `Explore top landmarks in ${destination}.`, estimatedCostINR: 250 * travelers },
-      { timeSlot: '01:00 PM - 02:30 PM', time: '01:00 PM', placeName: `Authentic Local Lunch in ${destination}`, title: `Authentic Local Lunch in ${destination}`, category: 'Food', description: `Regional specialties for ${travelers} traveler(s).`, estimatedCostINR: 400 * travelers },
-      { timeSlot: '04:00 PM - 06:00 PM', time: '04:00 PM', placeName: `${destination} Hidden Gem Sunset Trail`, title: `${destination} Hidden Gem Sunset Trail`, category: 'Hidden Gem', description: `Uncrowded local viewpoint and artisan walk.`, estimatedCostINR: 200 * travelers },
-      { timeSlot: '07:30 PM - 09:00 PM', time: '07:30 PM', placeName: `Evening Market & Dinner`, title: `Evening Market & Dinner`, category: 'Food', description: `Evening stroll and dinner.`, estimatedCostINR: 450 * travelers },
-    ],
-  }));
+  const includeStays = payload.includeStays !== false;
+  const includeRestaurants = payload.includeRestaurants !== false;
+  const includeGuides = payload.includeGuides !== false;
+  const includeFacilities = payload.includeFacilities !== false;
+
+  // Choose realistic market tier trying to fit comfortably within targetBudget without faking below distance+place floor
+  const standardStayNight = nights > 0 && includeStays ? (floor.placeTier === 'remote' ? 2800 : floor.placeTier === 'hill_resort' ? 2500 : 2100) : 0;
+  const standardFoodPerPersonDay = includeRestaurants ? 750 : 0;
+  const standardSightseeingPerPersonDay = 350;
+  const standardLocalPerDay = transportCategory === 'public' ? 220 * travelers : 450;
+  const standardGuide = includeGuides ? Math.min(days, 2) * 1400 : 0;
+  const standardTotal =
+    standardTransport +
+    nights * rooms * standardStayNight +
+    days * travelers * standardFoodPerPersonDay +
+    days * travelers * standardSightseeingPerPersonDay +
+    days * standardLocalPerDay +
+    standardGuide;
+
+  const useBudgetTier = standardTotal > targetBudget;
+  const transportCost = useBudgetTier ? floor.minTransport : standardTransport;
+  const stayPerNight = nights > 0 && includeStays ? (useBudgetTier ? floor.minStayPerNight : standardStayNight) : 0;
+  const stayCost = nights * rooms * stayPerNight;
+  const lunchPerPerson = includeRestaurants ? (useBudgetTier ? Math.round((floor.minFood / (days * travelers)) * 0.48) : 360) : 0;
+  const dinnerPerPerson = includeRestaurants ? (useBudgetTier ? Math.max(100, Math.round(floor.minFood / (days * travelers)) - lunchPerPerson) : 390) : 0;
+  const morningEntryPerPerson = useBudgetTier ? Math.round((floor.minActivities / (days * travelers)) * 0.55) : 190;
+  const eveningEntryPerPerson = useBudgetTier ? Math.max(20, Math.round(floor.minActivities / (days * travelers)) - morningEntryPerPerson) : 160;
+  const localTransitPerDay = useBudgetTier ? Math.round(floor.minLocalCommute / days) : standardLocalPerDay;
+  const guideCost = !includeGuides ? 0 : useBudgetTier ? 0 : standardGuide;
+
+  const facilitiesList = !includeFacilities
+    ? []
+    : (Array.isArray(payload.selectedFacilities) && payload.selectedFacilities.length > 0
+        ? payload.selectedFacilities
+        : ['Cab & Bike Taxi', 'Downloaded Offline Google Maps', '24/7 AI Companion & Support']
+      ).slice(0, 4).map((facilityName) => ({
+        facilityName,
+        serviceType: /map|support/i.test(facilityName) ? 'Included Free' : 'On-Demand TripNest Service',
+        howItHelps: `Supports smooth local travel and assistance in ${destination}.`,
+        estimatedCostINR: /map|support/i.test(facilityName) || useBudgetTier ? 0 : 350,
+      }));
+  const facilityCost = facilitiesList.reduce((s, f) => s + Number(f.estimatedCostINR || 0), 0);
+
+  const dayList = Array.from({ length: days }, (_, idx) => {
+    const acts = [
+      {
+        timeSlot: '08:30 AM - 11:00 AM',
+        time: '08:30 AM',
+        placeName: `Morning Heritage & Scenic Visit in ${destination}`,
+        title: `Morning Heritage & Scenic Visit in ${destination}`,
+        category: 'Sightseeing',
+        description: `Explore top landmarks in ${destination}.`,
+        estimatedCostINR: morningEntryPerPerson * travelers,
+      },
+      ...(includeRestaurants
+        ? [{
+            timeSlot: '01:00 PM - 02:30 PM',
+            time: '01:00 PM',
+            placeName: `Authentic Local Lunch in ${destination}`,
+            title: `Authentic Local Lunch in ${destination}`,
+            category: 'Food',
+            description: `Regional specialties for ${travelers} traveler(s).`,
+            estimatedCostINR: lunchPerPerson * travelers,
+          }]
+        : []),
+      {
+        timeSlot: '04:00 PM - 06:00 PM',
+        time: '04:00 PM',
+        placeName: `${destination} Hidden Gem Sunset Trail`,
+        title: `${destination} Hidden Gem Sunset Trail`,
+        category: 'Hidden Gem',
+        description: `Uncrowded local viewpoint and artisan walk.`,
+        estimatedCostINR: eveningEntryPerPerson * travelers,
+      },
+      ...(includeRestaurants
+        ? [{
+            timeSlot: '07:30 PM - 09:00 PM',
+            time: '07:30 PM',
+            placeName: `Evening Market & Dinner`,
+            title: `Evening Market & Dinner`,
+            category: 'Food',
+            description: `Evening stroll and dinner.`,
+            estimatedCostINR: dinnerPerPerson * travelers,
+          }]
+        : []),
+      {
+        timeSlot: 'All Day Local Commute',
+        time: '09:00 AM',
+        placeName: `Local Autos & Sightseeing Transit in ${destination}`,
+        title: `Local Autos & Sightseeing Transit`,
+        category: 'Transit',
+        description: `Short point-to-point local hops between attractions in ${destination}.`,
+        estimatedCostINR: localTransitPerDay,
+      },
+    ];
+    const day_total = acts.reduce((s, a) => s + Number(a.estimatedCostINR || 0), 0);
+    return {
+      dayNumber: idx + 1,
+      day: idx + 1,
+      theme: `Exploring ${destination}`,
+      title: `Day ${idx + 1}: Exploring ${destination}`,
+      summary: `Curated ${destination} heritage, nature, and local dining schedule.`,
+      hidden_gem: `${destination} Hidden Viewpoint & Local Artisan Lane`,
+      activities: acts,
+      day_total,
+    };
+  });
+
+  const foodTotal = includeRestaurants ? days * (lunchPerPerson + dinnerPerPerson) * travelers : 0;
+  const sightseeingTotal = days * (morningEntryPerPerson + eveningEntryPerPerson) * travelers + guideCost + facilityCost;
+  const localMiscTotal = days * localTransitPerDay;
+  const realisticTotal = transportCost + stayCost + foodTotal + sightseeingTotal + localMiscTotal;
 
   return attachBudgetAssessment(
     {
@@ -1189,7 +1583,16 @@ function buildItinerary(payload = {}) {
       durationDays: days,
       travelers,
       budgetINR: targetBudget,
+      user_budget: targetBudget,
+      total_estimated_cost: realisticTotal,
       totalEstimatedCostINR: realisticTotal,
+      cost_breakdown: {
+        transport: transportCost,
+        accommodation: stayCost,
+        food: foodTotal,
+        activities_and_entry: sightseeingTotal,
+        local_commute_and_misc: localMiscTotal,
+      },
       summary: `A realistic ${days}-day journey from ${origin} to ${destination} for ${travelers} traveler(s), calculated at actual market rates (₹${realisticTotal.toLocaleString('en-IN')}).`,
       weatherAndTravelTip: `Pack light layers and carry water; check local transit timings before departure from ${origin}.`,
       recommendedTransportPlan: {
@@ -1204,27 +1607,18 @@ function buildItinerary(payload = {}) {
           { name: `${origin} ↔ ${destination} (${subMode.toUpperCase()})`, timing: 'Flexible daily departures', details: ownFuel ? `${ownFuel.totalKm} km @ ${ownFuel.mileage} km/L` : `Estimated round-trip + local transit for ${travelers} traveler(s)`, estimatedCostINR: transportCost },
         ],
       },
-      recommendedStays: nights > 0 && payload.includeStays !== false
-        ? [{ name: `${destination} Comfort Heritage Stay`, stayType: 'Hotel / Homestay', area: `${destination} Central`, pricePerNightINR: stayPerNight, highlights: `${nights} night(s) × ${rooms} room(s) at realistic tariff` }]
+      recommendedStays: nights > 0 && includeStays
+        ? [{ name: `${destination} ${useBudgetTier ? 'Budget Comfort Lodge' : 'Comfort Heritage Stay'}`, stayType: useBudgetTier ? 'Budget Hotel / Hostel' : 'Hotel / Homestay', area: `${destination} Central`, pricePerNightINR: stayPerNight, highlights: `${nights} night(s) × ${rooms} room(s) at realistic tariff` }]
         : [],
-      recommendedRestaurants: payload.includeRestaurants === false
+      recommendedRestaurants: !includeRestaurants
         ? []
-        : [{ name: `${destination} Regional Kitchen`, cuisine: 'South Indian / Local', area: `${destination} Town`, estimatedCostForGroupINR: 450 * travelers, mustTryDish: 'Signature Thali & Filter Coffee', reason: 'Authentic local flavors at standard menu prices' }],
+        : [{ name: `${destination} Regional Kitchen`, cuisine: 'South Indian / Local', area: `${destination} Town`, estimatedCostForGroupINR: (useBudgetTier ? 240 : 420) * travelers, mustTryDish: 'Signature Thali & Filter Coffee', reason: 'Authentic local flavors at standard menu prices' }],
       recommendedGuides: guideCost > 0 ? [{ name: `${destination} Certified Local Guide`, specialty: 'Heritage & Hidden Trails', languages: 'English, Tamil', estimatedFeeINR: guideCost, reason: 'Curated local storytelling and navigation' }] : [],
-      recommendedFacilities: payload.includeFacilities === false
-        ? []
-        : (Array.isArray(payload.selectedFacilities) && payload.selectedFacilities.length > 0
-            ? payload.selectedFacilities
-            : ['Cab & Bike Taxi', 'Downloaded Offline Google Maps', '24/7 AI Companion & Support']
-          ).slice(0, 4).map((facilityName) => ({
-            facilityName,
-            serviceType: /map|support/i.test(facilityName) ? 'Included Free' : 'On-Demand TripNest Service',
-            howItHelps: `Supports smooth local travel and assistance in ${destination}.`,
-            estimatedCostINR: /map|support/i.test(facilityName) ? 0 : 400,
-          })),
+      recommendedFacilities: facilitiesList,
       days: dayList,
     },
-    targetBudget
+    targetBudget,
+    { travelers, includeStays, includeRestaurants, includeGuides, includeFacilities }
   );
 }
 
@@ -1233,16 +1627,22 @@ function applyOwnVehicleToGeminiPlan(plan, payload = {}) {
   const sub = String(payload.transportSubMode || '').toLowerCase();
   if (cat === 'individual' && (sub === 'private_car' || sub === 'bike')) {
     const ownFuel = calcOwnVehicleFuelCost(payload);
-    const oldT = Number(plan.recommendedTransportPlan?.estimatedTransportCostINR || 0);
+    const oldT = Number(plan.cost_breakdown?.transport ?? plan.recommendedTransportPlan?.estimatedTransportCostINR ?? 0);
     plan.recommendedTransportPlan = {
       ...(plan.recommendedTransportPlan || {}),
       estimatedTransportCostINR: ownFuel.totalTransportCost,
     };
+    plan.cost_breakdown = {
+      ...(plan.cost_breakdown || {}),
+      transport: ownFuel.totalTransportCost,
+    };
     if (Number(plan.totalEstimatedCostINR) > 0) {
-      plan.totalEstimatedCostINR = Math.max(
+      const updated = Math.max(
         ownFuel.totalTransportCost,
         Math.round(Number(plan.totalEstimatedCostINR) - oldT + ownFuel.totalTransportCost)
       );
+      plan.totalEstimatedCostINR = updated;
+      plan.total_estimated_cost = updated;
     }
   }
   return plan;
@@ -1265,7 +1665,7 @@ app.post(['/api/planner/generate', '/planner/generate'], async (req, res) => {
   try {
     const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body), getRequestGeminiKey(req));
     if (geminiResult?.plan) {
-      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
+      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget, req.body);
       return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
     }
   } catch (err) {
@@ -1280,7 +1680,7 @@ app.post('/api/plan-trip', async (req, res) => {
   try {
     const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body), getRequestGeminiKey(req));
     if (geminiResult?.plan) {
-      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
+      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget, req.body);
       return res.json({ success: true, plan, source: `${geminiResult.model}-server` });
     }
   } catch (err) {
@@ -1320,10 +1720,13 @@ function compactPlanForPrompt(plan = {}) {
   };
 }
 
-function buildRefinementPrompt(currentPlan = {}, instruction = '') {
+function buildRefinementPrompt(currentPlan = {}, instruction = '', targetBudget = 0) {
   const compact = compactPlanForPrompt(currentPlan);
+  const budget = Math.max(100, Number(targetBudget || currentPlan.user_budget || currentPlan.targetBudgetINR || currentPlan.budgetINR || 15000));
   return `You are TripNest's AI Travel Planner. The user reviewed the existing itinerary below and requested a change/suggestion.
 Inspect the existing itinerary carefully, check what conflicts or needs updating based on the user's suggestion, and return the COMPLETE updated itinerary JSON.
+
+Target User Budget (user_budget): ₹${budget} INR.
 
 Current itinerary JSON:
 ${JSON.stringify(compact)}
@@ -1334,7 +1737,7 @@ Strict rules:
 1. Check every day, timeSlot, activity, transport option, stay, restaurant, guide, and INR cost against "${instruction}".
 2. Apply all changes requested in "${instruction}" accurately (e.g. if asked to relax a day, reduce packed stops and keep a calm pace; if asked for street food/veg/restaurants, update meals and recommendedRestaurants; if asked for hidden gems, add authentic offbeat places; if asked to reduce budget, switch to affordable stays/food/transit; if asked to change transport/days/interests, update them).
 3. Preserve unaffected days and places intact.
-4. Recalculate totalEstimatedCostINR as the realistic sum of updated transport, stays, food, guides, and activities in INR.
+4. Use REAL-WORLD Indian prices (no fake low prices, no artificial inflation). Recalculate each day's "day_total", the 5-category "cost_breakdown", "total_estimated_cost", "totalEstimatedCostINR", "budget_status" ("OPTIMAL" | "INSUFFICIENT" | "SURPLUS"), "remaining_or_savings", "shortfall", and "budget_message".
 5. In "summary", clearly state in 1 sentence what was updated for "${instruction}".`;
 }
 
@@ -1435,9 +1838,12 @@ function applySmartRefinement(currentPlan = {}, instruction = '') {
   if (/bike|scooter|train|bus|flight|cab|car|suv/i.test(q)) {
     const mode = /bike|scooter/i.test(q) ? 'BIKE' : /train/i.test(q) ? 'TRAIN' : /flight/i.test(q) ? 'FLIGHT' : /bus/i.test(q) ? 'BUS' : /suv/i.test(q) ? 'SUV' : 'CAB';
     const newT = mode === 'BIKE' ? Math.max(800, plan.days.length * 600) : mode === 'BUS' ? 1400 * travelers : mode === 'TRAIN' ? 1800 * travelers : mode === 'FLIGHT' ? 6800 * travelers : 3800 + plan.days.length * 600;
+    const isPubMode = mode === 'BUS' || mode === 'TRAIN' || mode === 'FLIGHT';
+    plan.transportCategory = isPubMode ? 'public' : 'individual';
+    plan.transportSubMode = mode === 'CAB' ? 'cab' : mode.toLowerCase();
     plan.recommendedTransportPlan = {
       ...(plan.recommendedTransportPlan || {}),
-      modeCategory: mode === 'BUS' || mode === 'TRAIN' || mode === 'FLIGHT' ? 'Public Transport' : 'Individual Transport',
+      modeCategory: isPubMode ? 'Public Transport' : 'Individual Transport',
       selectedMode: mode,
       outboundSummary: `Updated transport to ${mode} between ${plan.startLocation || 'Origin'} and ${dest} per your suggestion.`,
       estimatedTransportCostINR: newT,
@@ -1488,8 +1894,7 @@ function applySmartRefinement(currentPlan = {}, instruction = '') {
     changes.push('Added adventure trek activity');
   }
 
-  // Recalculate totalEstimatedCostINR realistically
-  const daysActTotal = plan.days.reduce((s, d) => s + d.activities.reduce((s2, a) => s2 + Number(a.estimatedCostINR || 0), 0), 0);
+  // Recalculate cost_breakdown and totalEstimatedCostINR realistically
   const tCost = Number(plan.recommendedTransportPlan?.estimatedTransportCostINR || 0);
   const stayNights = Math.max(0, plan.days.length - 1);
   const stayRooms = Math.ceil(travelers / 2);
@@ -1499,40 +1904,65 @@ function applySmartRefinement(currentPlan = {}, instruction = '') {
   const guideCost = Array.isArray(plan.recommendedGuides) && plan.recommendedGuides[0]
     ? Number(plan.recommendedGuides[0].estimatedFeeINR || 0)
     : 0;
-  const recalculated = Math.max(500, Math.round(daysActTotal + tCost + stayCost + guideCost));
+  const facilityCost = Array.isArray(plan.recommendedFacilities)
+    ? plan.recommendedFacilities.reduce((s, f) => s + Number(f.estimatedCostINR || 0), 0)
+    : 0;
+  const foodFromDays = plan.days.reduce((s, d) => s + d.activities.reduce((s2, a) => (/food|dining/i.test(String(a.category || '')) ? s2 + Number(a.estimatedCostINR || 0) : s2), 0), 0);
+  const localFromDays = plan.days.reduce((s, d) => s + d.activities.reduce((s2, a) => (/transit|commute/i.test(String(a.category || '')) ? s2 + Number(a.estimatedCostINR || 0) : s2), 0), 0);
+  const actFromDays = plan.days.reduce((s, d) => s + d.activities.reduce((s2, a) => (!/food|dining|transit|commute/i.test(String(a.category || '')) ? s2 + Number(a.estimatedCostINR || 0) : s2), 0), 0);
+  plan.cost_breakdown = {
+    transport: Math.round(tCost),
+    accommodation: Math.round(stayCost),
+    food: Math.round(foodFromDays),
+    activities_and_entry: Math.round(actFromDays + guideCost + facilityCost),
+    local_commute_and_misc: Math.round(localFromDays),
+  };
+  const recalculated = Math.max(500, Object.values(plan.cost_breakdown).reduce((s, v) => s + v, 0));
   plan.totalEstimatedCostINR = recalculated;
+  plan.total_estimated_cost = recalculated;
 
   const summaryNote = changes.length > 0 ? changes.join('; ') : `Updated plan based on: "${instruction}"`;
   plan.lastRefinement = instruction;
   plan.refinementSummary = summaryNote;
   plan.summary = `${summaryNote}. ${String(plan.summary || '').replace(/\s*\(Refined:.*?\)\s*/g, '')}`.trim();
 
-  const targetBudget = explicitBudget || Number(plan.targetBudgetINR || plan.budgetINR || recalculated);
-  return attachBudgetAssessment(plan, targetBudget);
+  const targetBudget = explicitBudget || Number(plan.user_budget || plan.targetBudgetINR || plan.budgetINR || recalculated);
+  return attachBudgetAssessment(plan, targetBudget, { travelers });
 }
 
 app.post('/api/plan-trip/refine', async (req, res) => {
   const currentPlan = req.body?.currentPlan || req.body?.currentItinerary || req.body?.existingItinerary || {};
   const instruction = String(req.body?.instruction || '').trim();
-  const targetBudget = Number(currentPlan.targetBudgetINR || currentPlan.budgetINR || req.body?.budget || 15000);
+  const explicitMatch = instruction.match(/(?:₹|rs\.?|inr|budget|to|under)?\s*(\d[\d,]{3,})/i);
+  const explicitBudget = explicitMatch ? Number(explicitMatch[1].replace(/,/g, '')) : 0;
+  const targetBudget = explicitBudget || Number(currentPlan.user_budget || currentPlan.targetBudgetINR || currentPlan.budgetINR || req.body?.budget || 15000);
   try {
-    const refinePrompt = buildRefinementPrompt(currentPlan, instruction);
+    const refinePrompt = buildRefinementPrompt(currentPlan, instruction, targetBudget);
     const geminiResult = await generatePlanWithGemini(refinePrompt, getRequestGeminiKey(req));
     if (geminiResult?.plan) {
+      const mMatch = instruction.match(/\b(bus|train|flight|bike|scooter|cab|suv|car)\b/i);
+      const refinedModeOpts = mMatch
+        ? {
+            transportCategory: /bus|train|flight/i.test(mMatch[1]) ? 'public' : 'individual',
+            transportSubMode: /scooter/i.test(mMatch[1]) ? 'bike' : /car/i.test(mMatch[1]) ? 'private_car' : mMatch[1].toLowerCase(),
+          }
+        : {};
       const plan = attachBudgetAssessment(
         {
           ...geminiResult.plan,
+          ...refinedModeOpts,
           lastRefinement: instruction,
           refinementSummary: geminiResult.plan.summary || `Updated itinerary for: "${instruction}"`,
         },
-        targetBudget
+        targetBudget,
+        { ...currentPlan, ...refinedModeOpts }
       );
       return res.json({ success: true, plan, source: `${geminiResult.model}-server` });
     }
   } catch (err) {
     console.warn('Gemini /api/plan-trip/refine fallback:', err.message);
   }
-  const fallback = applySmartRefinement({ ...currentPlan, targetBudgetINR: targetBudget }, instruction);
+  const fallback = applySmartRefinement({ ...currentPlan, targetBudgetINR: targetBudget, user_budget: targetBudget }, instruction);
   res.json({ success: true, plan: fallback, source: 'realistic-fallback-server' });
 });
 
@@ -1555,7 +1985,7 @@ app.post('/api/ai/generate-itinerary', async (req, res) => {
   try {
     const geminiResult = await generatePlanWithGemini(buildRealisticPrompt(req.body), getRequestGeminiKey(req));
     if (geminiResult?.plan) {
-      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget);
+      const plan = attachBudgetAssessment(applyOwnVehicleToGeminiPlan(geminiResult.plan, req.body), targetBudget, req.body);
       return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
     }
   } catch (err) {
@@ -1568,10 +1998,12 @@ app.post('/api/ai/generate-itinerary', async (req, res) => {
 app.post('/api/ai/refine-itinerary', async (req, res) => {
   const current = req.body?.itinerary || req.body?.currentPlan || req.body?.existingItinerary || req.body || {};
   const instruction = String(req.body?.instruction || req.body?.prompt || '').trim();
-  const targetBudget = Number(current.targetBudgetINR || current.budgetINR || current.budgetTotal || 15000);
+  const explicitMatch = instruction.match(/(?:₹|rs\.?|inr|budget|to|under)?\s*(\d[\d,]{3,})/i);
+  const explicitBudget = explicitMatch ? Number(explicitMatch[1].replace(/,/g, '')) : 0;
+  const targetBudget = explicitBudget || Number(current.user_budget || current.targetBudgetINR || current.budgetINR || current.budgetTotal || 15000);
   if (instruction) {
     try {
-      const refinePrompt = buildRefinementPrompt(current, instruction);
+      const refinePrompt = buildRefinementPrompt(current, instruction, targetBudget);
       const geminiResult = await generatePlanWithGemini(refinePrompt, getRequestGeminiKey(req));
       if (geminiResult?.plan) {
         const plan = attachBudgetAssessment(
@@ -1580,7 +2012,8 @@ app.post('/api/ai/refine-itinerary', async (req, res) => {
             lastRefinement: instruction,
             refinementSummary: geminiResult.plan.summary || `Updated itinerary for: "${instruction}"`,
           },
-          targetBudget
+          targetBudget,
+          current
         );
         return res.json({ success: true, itinerary: plan, plan, source: `${geminiResult.model}-server` });
       }
@@ -1588,7 +2021,7 @@ app.post('/api/ai/refine-itinerary', async (req, res) => {
       console.warn('Gemini /api/ai/refine-itinerary fallback:', err.message);
     }
   }
-  const fallback = applySmartRefinement({ ...current, targetBudgetINR: targetBudget }, instruction);
+  const fallback = applySmartRefinement({ ...current, targetBudgetINR: targetBudget, user_budget: targetBudget }, instruction);
   res.json({ success: true, itinerary: fallback, plan: fallback, source: 'realistic-fallback-server' });
 });
 
