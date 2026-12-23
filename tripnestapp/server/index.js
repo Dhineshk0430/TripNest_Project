@@ -661,6 +661,16 @@ const PLAN_RESPONSE_SCHEMA = {
     },
     summary: { type: Type.STRING },
     weatherAndTravelTip: { type: Type.STRING },
+    duration_advice: {
+      type: Type.OBJECT,
+      properties: {
+        feasibility_verdict: { type: Type.STRING },
+        recommended_days_range: { type: Type.STRING },
+        how_much_you_can_cover: { type: Type.STRING },
+        best_trip_suggestion: { type: Type.STRING },
+      },
+      required: ['feasibility_verdict', 'recommended_days_range', 'how_much_you_can_cover', 'best_trip_suggestion'],
+    },
     recommendedRestaurants: {
       type: Type.ARRAY,
       items: {
@@ -1157,6 +1167,35 @@ function estimateMinimumTripBudget(payload = {}) {
   };
 }
 
+function buildDurationAdvice(origin = 'Chennai', destination = 'Ooty', oneWayKm = 120, days = 3) {
+  const estDriveHrs = Math.max(1, Math.round((oneWayKm / 55) * 10) / 10);
+  const idealRange = oneWayKm <= 120 ? '1–2 Days' : oneWayKm <= 320 ? '2–3 Days' : oneWayKm <= 750 ? '3–4 Days' : '5–7 Days';
+  const minComfortDays = oneWayKm <= 120 ? 1 : oneWayKm <= 320 ? 2 : oneWayKm <= 750 ? 3 : 5;
+  const isShortForDistance = days < minComfortDays;
+  const feasibility_verdict = isShortForDistance
+    ? `${days} day(s) is tight for ${origin} → ${destination} (~${oneWayKm} km, ~${estDriveHrs} hrs each way). ${idealRange} is comfortably possible.`
+    : `${days} day(s) is a great, realistic fit for ${origin} → ${destination} (~${oneWayKm} km one-way).`;
+  const how_much_you_can_cover =
+    days === 1
+      ? isShortForDistance
+        ? `With 1 day and ~${estDriveHrs * 2} hrs total travel, you can only fit 2–3 key spots near ${destination} central area (best via overnight arrival).`
+        : `In 1 day you can comfortably cover 4–5 main landmarks, a local meal stop, and an evening viewpoint in ${destination}.`
+      : days === 2
+        ? isShortForDistance
+          ? `In 2 days you can cover 4–5 signature attractions in ${destination} at a brisk pace (ideally taking an overnight bus/train on Night 0).`
+          : `In 2 days you can enjoy 6–8 highlights across ${destination}, relaxed local dining, and hidden gems without rushing.`
+        : `In ${days} days you can cover major attractions, nearby day-excursions, local food trails, and relaxed downtime in ${destination}.`;
+  const best_trip_suggestion = isShortForDistance
+    ? `Best Trip Suggestion: Plan for ${idealRange} (or take an overnight bus/train the night before Day 1) so you spend more time exploring ${destination} instead of in transit.`
+    : `Best Trip Suggestion: Start early from ${origin}, group nearby ${destination} zones per day, and keep evenings free for local food & sunset views.`;
+  return {
+    feasibility_verdict,
+    recommended_days_range: idealRange,
+    how_much_you_can_cover,
+    best_trip_suggestion,
+  };
+}
+
 function buildRealisticPrompt(payload = {}) {
   const destination = String(payload.destination || payload.to || 'Ooty').trim();
   const origin = String(payload.startLocation || payload.origin || payload.from || 'Chennai').trim();
@@ -1164,7 +1203,7 @@ function buildRealisticPrompt(payload = {}) {
   const budget = Math.max(100, Number(payload.budget || payload.budgetINR || payload.targetBudgetINR || 15000));
   const travelers = Math.max(1, Number(payload.travelers || payload.people || 2));
   const travelStyle = String(payload.travelStyle || 'Balanced');
-  const interests = String(payload.interests || 'local highlights, food, scenic spots');
+  const interests = String(payload.interests || '').trim() || 'top attractions, local food, scenic views';
   const { transportCategory, subMode: transportSubMode, isOwnVehicle } = resolveTransportModePair(payload);
   const travelDate = String(payload.travelDate || '');
   const nights = Math.max(0, days - 1);
@@ -1215,7 +1254,13 @@ ${facilityRule}
   1) Calculate ALL costs yourself using real-world Indian local rates for ${origin} → ${destination} (~${oneWayKm} km one-way, ${days} day(s), ${nights} night(s), ${travelers} traveler(s), mode: ${transportSubMode}).
   2) FIT THE USER BUDGET WHENEVER FEASIBLE: Choose realistic tier options (e.g. SETC/state bus or sleeper train, ₹500–₹900/night budget lodges/hostels/shared rooms, local mess/tiffin meals, and affordable/free sights) whenever needed so \`total_estimated_cost\` fits cleanly WITHIN ₹${budget} INR ("OPTIMAL" at 85%–100%, or "SURPLUS" if comfortably under 85% without padding prices).
   3) ONLY mark \`budget_status\` as "INSUFFICIENT" if ₹${budget} INR is genuinely impossible even at minimum real-world Indian market costs for this distance, destination, days, travelers, and transport mode — in that case set realistic minimum prices, exact \`shortfall\`, and explain clearly in \`budget_message\` why it falls short and how to cut costs.
-  4) Ensure "cost_breakdown" sums EXACTLY to "total_estimated_cost" and "totalEstimatedCostINR".`;
+  4) Ensure "cost_breakdown" sums EXACTLY to "total_estimated_cost" and "totalEstimatedCostINR".
+- DURATION & BEST-TRIP ADVICE ("duration_advice" — REQUIRED for ALL destinations, especially 1-day or 2-day trips):
+  Always populate "duration_advice" tailored to ${origin} → ${destination} (~${oneWayKm} km one-way) for the selected ${days} day(s):
+  - "feasibility_verdict": Clearly state if ${days} day(s) is possible/comfortable or tight for ~${oneWayKm} km travel, and how many days makes it comfortably possible.
+  - "recommended_days_range": Ideal duration range for ${destination} from ${origin} (e.g. "1 Day", "2–3 Days", "3–4 Days").
+  - "how_much_you_can_cover": Explain clearly how many and which main places/areas in ${destination} can realistically be covered in ${days} day(s).
+  - "best_trip_suggestion": Practical advice on making this trip the best possible (e.g., overnight travel timing, ideal days to pick, or best spots order).`;
 }
 
 function validateAndReconcilePlanBudget(plan = {}, targetBudgetINR = 0, options = {}) {
@@ -1380,10 +1425,20 @@ function validateAndReconcilePlanBudget(plan = {}, targetBudgetINR = 0, options 
     ? { ...plan.recommendedTransportPlan, estimatedTransportCostINR: cost_breakdown.transport }
     : plan.recommendedTransportPlan;
 
+  const fallbackAdvice = buildDurationAdvice(origin, destination, oneWayKm, daysCount);
+  const rawAdvice = plan.duration_advice && typeof plan.duration_advice === 'object' ? plan.duration_advice : {};
+  const duration_advice = {
+    feasibility_verdict: String(rawAdvice.feasibility_verdict || '').trim() || fallbackAdvice.feasibility_verdict,
+    recommended_days_range: String(rawAdvice.recommended_days_range || '').trim() || fallbackAdvice.recommended_days_range,
+    how_much_you_can_cover: String(rawAdvice.how_much_you_can_cover || '').trim() || fallbackAdvice.how_much_you_can_cover,
+    best_trip_suggestion: String(rawAdvice.best_trip_suggestion || '').trim() || fallbackAdvice.best_trip_suggestion,
+  };
+
   return {
     ...plan,
     days: normalizedDays,
     recommendedTransportPlan,
+    duration_advice,
     routeDistanceKm: oneWayKm,
     cost_breakdown,
     budget_status,
