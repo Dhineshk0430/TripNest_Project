@@ -482,6 +482,8 @@ app.get('/api/bookings', (req, res) => {
 
 function resolvePartnerCategory(orderType) {
   const t = String(orderType || 'CAB').toUpperCase();
+  if (t.includes('RENTAL_BIKE')) return 'BIKE_TAXI';
+  if (t.includes('RENTAL')) return 'OUTSTATION_OPERATOR';
   if (t.includes('BIKE')) return 'BIKE_TAXI';
   if (t.includes('OUTSTATION')) return 'OUTSTATION_OPERATOR';
   if (t.includes('CAB')) return 'CAB_OPERATOR';
@@ -494,8 +496,8 @@ function resolvePartnerCategory(orderType) {
 function getCommissionPercent(orderType) {
   const t = String(orderType || 'CAB').toUpperCase();
   if (commissionRates[t] != null) return Number(commissionRates[t]);
-  if (t.includes('BIKE')) return Number(commissionRates.BIKE || 10);
-  if (t.includes('CAB')) return Number(commissionRates.CAB || 12);
+  if (t.includes('RENTAL_BIKE') || t.includes('BIKE')) return Number(commissionRates.BIKE || 10);
+  if (t.includes('RENTAL') || t.includes('CAB')) return Number(commissionRates.CAB || 12);
   if (t.includes('HOTEL')) return Number(commissionRates.HOTEL || 15);
   if (t.includes('GUIDE')) return Number(commissionRates.GUIDE || 8);
   return 12;
@@ -888,10 +890,54 @@ const CITY_COORDS = {
   andaman: [11.6234, 92.7265],
   udaipur: [24.5854, 73.7125],
   mysore: [12.2958, 76.6394],
+  mysuru: [12.2958, 76.6394],
   alleppey: [9.4981, 76.3388],
+  alappuzha: [9.4981, 76.3388],
   wayanad: [11.6854, 76.132],
   hampi: [15.335, 76.46],
   tirupati: [13.6288, 79.4192],
+  tirupathi: [13.6288, 79.4192],
+  pondy: [11.9416, 79.8083],
+  auroville: [12.007, 79.8104],
+  kovai: [11.0168, 76.9558],
+  tanjore: [10.787, 79.1378],
+  udhagamandalam: [11.4102, 76.695],
+  mettupalayam: [11.299, 76.935],
+  palani: [10.4494, 77.521],
+  nagercoil: [8.1833, 77.4119],
+  chikmagalur: [13.3161, 75.772],
+  madikeri: [12.4244, 75.7382],
+  gokarna: [14.5479, 74.3188],
+  varkala: [8.7379, 76.7163],
+  kovalam: [8.4004, 76.9787],
+  thekkady: [9.6031, 77.1615],
+  kumarakom: [9.6175, 76.4301],
+  vagamon: [9.6862, 76.9052],
+  kozhikode: [11.2588, 75.7804],
+  thiruvananthapuram: [8.5241, 76.9366],
+  mangalore: [12.9141, 74.856],
+  udupi: [13.3409, 74.7421],
+  pune: [18.5204, 73.8567],
+  lonavala: [18.7557, 73.4091],
+  mahabaleshwar: [17.9307, 73.6477],
+  agra: [27.1767, 78.0081],
+  rishikesh: [30.0869, 78.2676],
+  haridwar: [29.9457, 78.1642],
+  amritsar: [31.634, 74.8723],
+  darjeeling: [27.041, 88.2663],
+  gangtok: [27.3314, 88.6138],
+  shillong: [25.5788, 91.8933],
+  nainital: [29.3919, 79.4542],
+  mussoorie: [30.4598, 78.0644],
+  jodhpur: [26.2389, 73.0243],
+  jaisalmer: [26.9157, 70.9083],
+  pushkar: [26.4899, 74.5511],
+  visakhapatnam: [17.6868, 83.2185],
+  araku: [18.3273, 82.8775],
+  kolli: [11.248, 78.3387],
+  jawadhu: [12.58, 78.85],
+  topslip: [10.465, 76.842],
+  athirappilly: [10.285, 76.5698],
 };
 
 const DIRECT_AIRPORT_CITIES = {
@@ -1021,19 +1067,133 @@ function validateTransportMode(origin, destination, mode = 'bus', distanceKm = 1
   return { available: true, recommendedModes };
 }
 
+const CITY_CANONICAL_ALIASES = {
+  pondy: 'pondicherry',
+  puducherry: 'pondicherry',
+  auroville: 'pondicherry',
+  bangalore: 'bengaluru',
+  mamallapuram: 'mahabalipuram',
+  kanniyakumari: 'kanyakumari',
+  leh: 'ladakh',
+  srinagar: 'kashmir',
+  udhagamandalam: 'ooty',
+  nilgiris: 'ooty',
+  kovai: 'coimbatore',
+  tanjore: 'thanjavur',
+  tiruchirappalli: 'trichy',
+  thiruvannamalai: 'tiruvannamalai',
+  kancheepuram: 'kanchipuram',
+  tirupathi: 'tirupati',
+  madikeri: 'coorg',
+  alappuzha: 'alleppey',
+  mysuru: 'mysore',
+  tuticorin: 'thoothukudi',
+  thiruvananthapuram: 'trivandrum',
+  meenambakkam: 'chennai',
+  tambaram: 'chennai',
+  egmore: 'chennai',
+  marina: 'chennai',
+  mylapore: 'chennai',
+  kapaleeshwarar: 'chennai',
+  'chennai airport': 'chennai',
+  'chennai international airport': 'chennai',
+  '(maa)': 'chennai',
+};
+
+const KNOWN_ROAD_KM = {
+  'chennai|ooty': 555,
+  'chennai|kodaikanal': 528,
+  'chennai|munnar': 585,
+  'chennai|madurai': 462,
+  'chennai|kanyakumari': 705,
+  'chennai|rameswaram': 558,
+  'chennai|tiruchendur': 625,
+  'chennai|mahabalipuram': 58,
+  'chennai|pondicherry': 155,
+  'chennai|tiruvannamalai': 194,
+  'chennai|thanjavur': 345,
+  'chennai|trichy': 332,
+  'chennai|coimbatore': 505,
+  'chennai|yercaud': 365,
+  'chennai|yelagiri': 230,
+  'chennai|valparai': 590,
+  'chennai|hogenakkal': 335,
+  'chennai|kumbakonam': 295,
+  'chennai|chidambaram': 235,
+  'chennai|velankanni': 340,
+  'chennai|kanchipuram': 75,
+  'chennai|vellore': 138,
+  'chennai|tirupati': 135,
+  'chennai|bengaluru': 346,
+  'chennai|mysore': 482,
+  'chennai|coorg': 595,
+  'chennai|wayanad': 615,
+  'chennai|kochi': 690,
+  'chennai|alleppey': 735,
+  'chennai|goa': 910,
+  'chennai|hyderabad': 625,
+  'chennai|hampi': 660,
+  'chennai|chikmagalur': 585,
+  'chennai|jaipur': 2100,
+  'chennai|delhi': 2180,
+  'chennai|mumbai': 1335,
+  'chennai|manali': 2660,
+  'chennai|ladakh': 3060,
+  'chennai|varanasi': 1890,
+  'chennai|courtallam': 605,
+  'chennai|chettinad': 405,
+  'coimbatore|ooty': 86,
+  'coimbatore|coonoor': 70,
+  'coimbatore|munnar': 156,
+  'coimbatore|valparai': 105,
+  'coimbatore|kodaikanal': 174,
+  'coimbatore|yercaud': 195,
+  'coimbatore|bengaluru': 365,
+  'coimbatore|kochi': 190,
+  'coimbatore|madurai': 212,
+  'madurai|kodaikanal': 117,
+  'madurai|rameswaram': 173,
+  'madurai|kanyakumari': 245,
+  'madurai|munnar': 155,
+  'madurai|courtallam': 158,
+  'madurai|tiruchendur': 172,
+  'madurai|trichy': 135,
+  'bengaluru|ooty': 275,
+  'bengaluru|coorg': 265,
+  'bengaluru|mysore': 145,
+  'bengaluru|chikmagalur': 245,
+  'bengaluru|munnar': 475,
+  'bengaluru|kodaikanal': 465,
+  'bengaluru|goa': 560,
+  'bengaluru|hampi': 340,
+  'bengaluru|pondicherry': 310,
+  'bengaluru|wayanad': 280,
+  'bengaluru|yercaud': 220,
+  'trichy|thanjavur': 58,
+  'trichy|kumbakonam': 95,
+  'trichy|velankanni': 150,
+  'kochi|munnar': 130,
+  'kochi|alleppey': 55,
+  'kochi|thekkady': 155,
+  'kochi|wayanad': 250,
+};
+
 const SORTED_CITY_COORDS = Object.entries(CITY_COORDS).sort((a, b) => b[0].length - a[0].length);
 
-function findCityCoords(name) {
+function findCityEntry(name) {
   const key = String(name || '').toLowerCase();
   for (const [k, coords] of SORTED_CITY_COORDS) {
-    if (key.includes(k)) return coords;
+    if (key.includes(k)) {
+      const canonical = CITY_CANONICAL_ALIASES[k] || k;
+      return { key: canonical, coords };
+    }
   }
   return null;
 }
 
 function estimateOneWayKm(origin, destination, originCoords = null, destCoords = null) {
   const toRad = (deg) => (deg * Math.PI) / 180;
-  const distBetween = (a, b) => {
+  const distBetween = (a, b, isHill = false) => {
     if (Math.abs(a[0] - b[0]) < 0.0005 && Math.abs(a[1] - b[1]) < 0.0005) return 2;
     const dLat = toRad(b[0] - a[0]);
     const dLon = toRad(b[1] - a[1]);
@@ -1041,16 +1201,29 @@ function estimateOneWayKm(origin, destination, originCoords = null, destCoords =
       Math.sin(dLat / 2) ** 2 +
       Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLon / 2) ** 2;
     const straightKm = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-    return Math.max(1, Math.round(straightKm * (straightKm < 25 ? 1.22 : 1.3)));
+    const factor = straightKm < 25 ? 1.22 : straightKm < 150 ? 1.25 : 1.18;
+    const ghatExtra = isHill && straightKm < 180 ? 18 : 0;
+    return Math.max(1, Math.round(straightKm * factor + ghatExtra));
   };
 
   if (originCoords?.lat && originCoords?.lng && destCoords?.lat && destCoords?.lng) {
     return distBetween([Number(originCoords.lat), Number(originCoords.lng)], [Number(destCoords.lat), Number(destCoords.lng)]);
   }
-  const a = findCityCoords(origin);
-  const b = findCityCoords(destination);
-  if (a && b) return distBetween(a, b);
-  return 18;
+  const eA = findCityEntry(origin);
+  const eB = findCityEntry(destination);
+  if (eA && eB) {
+    if (eA.key === eB.key) return 15;
+    const pair1 = `${eA.key}|${eB.key}`;
+    const pair2 = `${eB.key}|${eA.key}`;
+    if (KNOWN_ROAD_KM[pair1]) return KNOWN_ROAD_KM[pair1];
+    if (KNOWN_ROAD_KM[pair2]) return KNOWN_ROAD_KM[pair2];
+    const hillRegex = /ooty|coonoor|kodaikanal|munnar|valparai|yercaud|yelagiri|kolli|wayanad|coorg|chikmagalur/;
+    return distBetween(eA.coords, eB.coords, hillRegex.test(eA.key) || hillRegex.test(eB.key));
+  }
+  const normA = String(origin || '').toLowerCase().split(',')[0].trim();
+  const normB = String(destination || '').toLowerCase().split(',')[0].trim();
+  if (normA && normB && normA === normB) return 15;
+  return 160;
 }
 
 function resolveDaysCount(payload = {}) {
@@ -1069,8 +1242,11 @@ function resolveTransportModePair(payload = {}) {
   }
   const defaultSub = transportCategory === 'public' ? 'bus' : 'cab';
   const subMode = String(payload.transportSubMode || (tm || defaultSub)).toLowerCase();
-  const isOwnVehicle = transportCategory === 'individual' && (subMode === 'private_car' || subMode === 'bike');
-  return { transportCategory, subMode, isOwnVehicle };
+  const isRental = transportCategory === 'individual' && (subMode === 'rental_bike' || subMode === 'rental_car');
+  const isOwnVehicle =
+    transportCategory === 'individual' &&
+    (subMode === 'private_car' || subMode === 'bike' || subMode === 'rental_bike' || subMode === 'rental_car');
+  return { transportCategory, subMode, isOwnVehicle, isRental };
 }
 
 function calcOwnVehicleFuelCost(payload = {}) {
@@ -1078,14 +1254,20 @@ function calcOwnVehicleFuelCost(payload = {}) {
   const destination = String(payload.destination || payload.to || 'Ooty').trim();
   const days = resolveDaysCount(payload);
   const subMode = String(payload.transportSubMode || 'private_car').toLowerCase();
-  const isBike = subMode === 'bike';
-  const oneWayKm = estimateOneWayKm(origin, destination);
+  const isBike = subMode === 'bike' || subMode === 'rental_bike';
+  const isRental = subMode === 'rental_bike' || subMode === 'rental_car';
+  const sameCity = origin.toLowerCase().split(',')[0].trim() === destination.toLowerCase().split(',')[0].trim();
+  const oneWayKm = sameCity ? 15 : estimateOneWayKm(origin, destination);
   const localKm = days * 30;
   const totalKm = oneWayKm * 2 + localKm;
   const mileage = Math.max(1, Number(payload.vehicleMileage) || (isBike ? 42 : 16));
   const fuelPrice = Math.max(1, Number(payload.fuelPricePerLiter) || 102.5);
   const liters = Math.round((totalKm / mileage) * 10) / 10;
   const fuelCost = Math.round((totalKm / mileage) * fuelPrice);
+  const rentalRatePerDay = isRental
+    ? Math.max(0, Number(payload.rentalRatePerDay) || (subMode === 'rental_bike' ? 650 : 2200))
+    : 0;
+  const rentalCost = days * rentalRatePerDay;
   const tollCost = isBike ? 0 : Math.round(((oneWayKm * 2) / 100) * 120);
   const parkingCost = days * (isBike ? 50 : 150);
   return {
@@ -1096,9 +1278,13 @@ function calcOwnVehicleFuelCost(payload = {}) {
     fuelPrice,
     liters,
     fuelCost,
+    isBike,
+    isRental,
+    rentalRatePerDay,
+    rentalCost,
     tollCost,
     parkingCost,
-    totalTransportCost: fuelCost + tollCost + parkingCost,
+    totalTransportCost: fuelCost + rentalCost + tollCost + parkingCost,
   };
 }
 
@@ -1218,7 +1404,7 @@ function buildRealisticPrompt(payload = {}) {
     : ['Cab & Bike Taxi', 'Verified Hotels & Stays', 'Verified Restaurants & Dining', 'Govt. Certified Local Guides', 'Downloaded Offline Google Maps', '24/7 AI Companion & Support'];
   const ownFuel = isOwnVehicle ? calcOwnVehicleFuelCost(payload) : null;
   const ownVehicleRule = ownFuel
-    ? `\n- OWN VEHICLE FUEL CALCULATION REQUIRED: Using ${payload.ownVehicleModel || transportSubMode} (${ownFuel.mileage} km/L) at ₹${ownFuel.fuelPrice}/L over ~${ownFuel.totalKm} km (${ownFuel.oneWayKm} km × 2 + ${ownFuel.localKm} km local): exact Fuel Cost ₹${ownFuel.fuelCost} (${ownFuel.liters}L) + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost} = Total Transport ₹${ownFuel.totalTransportCost}. Use ₹${ownFuel.totalTransportCost} in recommendedTransportPlan.estimatedTransportCostINR and cost_breakdown.transport.`
+    ? `\n- ${ownFuel.isRental ? 'SELF-DRIVE RENTAL + MILEAGE FUEL' : 'OWN VEHICLE MILEAGE FUEL'} CALCULATION REQUIRED: Using ${payload.ownVehicleModel || transportSubMode} (${ownFuel.mileage} km/L) at ₹${ownFuel.fuelPrice}/L over ~${ownFuel.totalKm} km (${ownFuel.oneWayKm} km × 2 + ${ownFuel.localKm} km local): Fuel Cost ₹${ownFuel.fuelCost} (${ownFuel.liters}L)${ownFuel.isRental ? ` + Vehicle Rental (${days}d × ₹${ownFuel.rentalRatePerDay}/day) ₹${ownFuel.rentalCost}` : ''} + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost} = Total Transport ₹${ownFuel.totalTransportCost}. Use ₹${ownFuel.totalTransportCost} in recommendedTransportPlan.estimatedTransportCostINR and cost_breakdown.transport.`
     : '';
   const restaurantRule = includeRestaurants
     ? `- Populate "recommendedRestaurants" with 2 to 4 realistic local dining options near ${destination}${payload.restaurantPreference ? ` matching "${payload.restaurantPreference}"` : ''} suited to the ₹${budget} budget.`
@@ -1654,7 +1840,7 @@ function buildItinerary(payload = {}) {
         modeCategory: transportCategory === 'public' ? 'Public Transport' : 'Individual Transport',
         selectedMode: subMode.toUpperCase(),
         outboundSummary: ownFuel
-          ? `Own vehicle (${ownFuel.totalKm} km round trip + local): ${ownFuel.liters}L fuel @ ₹${ownFuel.fuelPrice}/L = ₹${ownFuel.fuelCost} + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost}.`
+          ? `${ownFuel.isRental ? `Rental (${days}d × ₹${ownFuel.rentalRatePerDay}/day = ₹${ownFuel.rentalCost}) + ` : ''}Vehicle (${ownFuel.totalKm} km round trip + local @ ${ownFuel.mileage} km/L): ${ownFuel.liters}L fuel = ₹${ownFuel.fuelCost} + Tolls ₹${ownFuel.tollCost} + Parking ₹${ownFuel.parkingCost}.`
           : `Round-trip ${subMode} between ${origin} and ${destination} plus local sightseeing transit.`,
         localTransitTip: `Use local autos, city buses, or rental cabs for inner-city hops in ${destination}.`,
         estimatedTransportCostINR: transportCost,
@@ -1680,7 +1866,7 @@ function buildItinerary(payload = {}) {
 function applyOwnVehicleToGeminiPlan(plan, payload = {}) {
   const cat = String(payload.transportCategory || '').toLowerCase();
   const sub = String(payload.transportSubMode || '').toLowerCase();
-  if (cat === 'individual' && (sub === 'private_car' || sub === 'bike')) {
+  if (cat === 'individual' && (sub === 'private_car' || sub === 'bike' || sub === 'rental_bike' || sub === 'rental_car')) {
     const ownFuel = calcOwnVehicleFuelCost(payload);
     const oldT = Number(plan.cost_breakdown?.transport ?? plan.recommendedTransportPlan?.estimatedTransportCostINR ?? 0);
     plan.recommendedTransportPlan = {
@@ -1790,7 +1976,7 @@ User suggestion to check & apply: "${instruction}"
 
 Strict rules:
 1. Check every day, timeSlot, activity, transport option, stay, restaurant, guide, and INR cost against "${instruction}".
-2. Apply all changes requested in "${instruction}" accurately (e.g. if asked to relax a day, reduce packed stops and keep a calm pace; if asked for street food/veg/restaurants, update meals and recommendedRestaurants; if asked for hidden gems, add authentic offbeat places; if asked to reduce budget, switch to affordable stays/food/transit; if asked to change transport/days/interests, update them).
+2. Apply all changes requested in "${instruction}" accurately — including en-route stopovers or midway stays (e.g. "pora vazhi la stay", "stay on the way"), extra attractions, food/veg preferences, hidden gems, budget optimizations, or transport swaps — understanding both English and Tamil/Tanglish instructions.
 3. Preserve unaffected days and places intact.
 4. Use REAL-WORLD Indian prices (no fake low prices, no artificial inflation). Recalculate each day's "day_total", the 5-category "cost_breakdown", "total_estimated_cost", "totalEstimatedCostINR", "budget_status" ("OPTIMAL" | "INSUFFICIENT" | "SURPLUS"), "remaining_or_savings", "shortfall", and "budget_message".
 5. In "summary", clearly state in 1 sentence what was updated for "${instruction}".`;
@@ -1931,7 +2117,34 @@ function applySmartRefinement(currentPlan = {}, instruction = '') {
     changes.push('Optimized stays, transport & activities for a lower budget');
   }
 
-  // 6. Luxury / adventure / family
+  // 6. En-route / midway stayover ("pora vazhi la stay") & luxury / adventure
+  if (/vazhi|en.?route|on\s*the\s*way|midway|stop.?over|along\s*the\s*way|extra\s*stay|night\s*halt/i.test(q)) {
+    const rooms = Math.ceil(travelers / 2);
+    const stayPrice = 1650;
+    const stayStop = {
+      name: `En-Route Highway Comfort Stay (${plan.startLocation || 'Origin'} → ${dest})`,
+      stayType: 'Highway Stopover / Hotel',
+      area: `Midway Route Corridor toward ${dest}`,
+      pricePerNightINR: stayPrice,
+      highlights: `Added midway stayover per request: "${instruction}"`,
+    };
+    plan.recommendedStays = [
+      ...(Array.isArray(plan.recommendedStays) ? plan.recommendedStays : []),
+      stayStop,
+    ];
+    if (plan.days[0]) {
+      plan.days[0].activities.push({
+        timeSlot: '08:00 PM - Overnight',
+        placeName: stayStop.name,
+        category: 'Accommodation',
+        description: `Check-in at midway highway hotel on the way to ${dest} for restful overnight halt.`,
+        estimatedCostINR: stayPrice * rooms,
+      });
+    }
+    changes.push(`Added an en-route highway stayover (${stayStop.name})`);
+  }
+
+  // 7. Luxury / adventure / family
   if (/luxury|premium|upgrade/i.test(q)) {
     if (Array.isArray(plan.recommendedStays)) {
       plan.recommendedStays = plan.recommendedStays.map((s) => ({ ...s, pricePerNightINR: Math.max(Number(s.pricePerNightINR || 3500), 5500), highlights: 'Premium heritage/resort tier' }));
@@ -2395,6 +2608,527 @@ app.get('/api/transport/flight-availability', (req, res) => {
         seatsAvailable: 8,
       },
     ],
+  });
+});
+
+const RENTAL_FLEET = [
+  {
+    id: 'rent-scooter-activa',
+    name: 'Honda Activa 6G / TVS Jupiter',
+    category: 'Two-Wheeler',
+    subType: 'Gearless Scooter',
+    seats: 2,
+    transmission: 'Automatic (Gearless)',
+    fuelType: 'Petrol',
+    mileageKmPerL: 48,
+    fuelPricePerL: 102.5,
+    ac: false,
+    image: '/images/vehicles/scooter.jpg',
+    rating: 4.8,
+    reviewsCount: 412,
+    hubCities: ['Chennai', 'Pondicherry', 'Goa', 'Madurai', 'Kochi'],
+    idealFor: 'Beach proms, local temple circuits & solo/couple city hopping',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 450,
+      securityDeposit: 1000,
+      freeKmPerDay: 120,
+      extraKmRate: 5,
+      licenseRequired: 'MCWOG / Two-Wheeler DL',
+      note: '2 complimentary ISI helmets included',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 950,
+      driverAllowancePerDay: 500,
+      freeKmPerDay: 120,
+      extraKmRate: 7,
+      driverName: 'Arun Prakash',
+      driverRating: 4.8,
+      driverLanguages: ['Tamil', 'English'],
+      driverBadge: 'Verified City Pillion Guide',
+      note: 'Zero deposit; local scout rides with you to hidden spots',
+    },
+  },
+  {
+    id: 'rent-ev-scooter',
+    name: 'Ather 450X / Ola S1 Pro (EV Scooter)',
+    category: 'Two-Wheeler',
+    subType: 'Electric Scooter',
+    seats: 2,
+    transmission: 'Automatic EV',
+    fuelType: 'Electric',
+    mileageKmPerL: 110,
+    fuelPricePerL: 18,
+    ac: false,
+    image: '/images/vehicles/scooter.jpg',
+    rating: 4.85,
+    reviewsCount: 196,
+    hubCities: ['Chennai', 'Bengaluru', 'Pondicherry', 'Coimbatore'],
+    idealFor: 'Silent eco-friendly city sightseeing & Auroville lanes',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 550,
+      securityDeposit: 1500,
+      freeKmPerDay: 100,
+      extraKmRate: 4,
+      licenseRequired: 'Two-Wheeler DL',
+      note: 'Fast charger & 2 helmets included; ~110 km true range per charge',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 1050,
+      driverAllowancePerDay: 500,
+      freeKmPerDay: 100,
+      extraKmRate: 6,
+      driverName: 'Praveen R.',
+      driverRating: 4.9,
+      driverLanguages: ['Tamil', 'English'],
+      driverBadge: 'Eco Tour Rider',
+      note: 'Zero fuel hassle; rider handles charging stops & local routing',
+    },
+  },
+  {
+    id: 'rent-bike-pulsar',
+    name: 'Bajaj Pulsar 150 / Yamaha FZ-S',
+    category: 'Two-Wheeler',
+    subType: 'Street Motorcycle',
+    seats: 2,
+    transmission: '5-Speed Manual',
+    fuelType: 'Petrol',
+    mileageKmPerL: 42,
+    fuelPricePerL: 102.5,
+    ac: false,
+    image: '/images/vehicles/bike.jpg',
+    rating: 4.75,
+    reviewsCount: 328,
+    hubCities: ['Chennai', 'Coimbatore', 'Madurai', 'Trichy', 'Bengaluru'],
+    idealFor: 'Weekend ECR rides, college getaways & nimble highway cruising',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 650,
+      securityDeposit: 1500,
+      freeKmPerDay: 150,
+      extraKmRate: 6,
+      licenseRequired: 'MCWG (Geared Bike DL)',
+      note: 'Disc brakes, phone mount & 2 ISI helmets included',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 1200,
+      driverAllowancePerDay: 550,
+      freeKmPerDay: 150,
+      extraKmRate: 8,
+      driverName: 'Dinesh V.',
+      driverRating: 4.8,
+      driverLanguages: ['Tamil', 'English', 'Hindi'],
+      driverBadge: 'Verified City & ECR Rider',
+      note: 'Great for pillion food trails & temple photography circuits',
+    },
+  },
+  {
+    id: 'rent-cruiser-enfield',
+    name: 'Royal Enfield Classic 350 / Himalayan',
+    category: 'Two-Wheeler',
+    subType: 'Cruiser & Hill Touring Bike',
+    seats: 2,
+    transmission: '5-Speed Manual',
+    fuelType: 'Petrol',
+    mileageKmPerL: 32,
+    fuelPricePerL: 102.5,
+    ac: false,
+    image: '/images/vehicles/cruiser.jpg',
+    rating: 4.92,
+    reviewsCount: 540,
+    hubCities: ['Coimbatore', 'Ooty', 'Kodaikanal', 'Munnar', 'Bengaluru', 'Goa'],
+    idealFor: 'Nilgiri hairpins, Coorg estates, coastal highways & solo expeditions',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 1250,
+      securityDeposit: 3000,
+      freeKmPerDay: 200,
+      extraKmRate: 9,
+      licenseRequired: 'MCWG (Min 1 yr DL)',
+      note: 'Saddle stay, bungee cords & Dual-Channel ABS included',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 1950,
+      driverAllowancePerDay: 700,
+      freeKmPerDay: 200,
+      extraKmRate: 11,
+      driverName: 'Vikram S.',
+      driverRating: 4.9,
+      driverLanguages: ['Tamil', 'English'],
+      driverBadge: 'Nilgiri Ghat Touring Marshal',
+      note: 'Experienced mountain rider for scenic pillion ghat photography',
+    },
+  },
+  {
+    id: 'rent-auto-tuktuk',
+    name: 'Bajaj RE / Piaggio Passenger Auto',
+    category: 'Auto / Tuk-Tuk',
+    subType: 'Three-Wheeler Tuk-Tuk',
+    seats: 3,
+    transmission: '4-Speed Handlebar',
+    fuelType: 'CNG / Petrol',
+    mileageKmPerL: 32,
+    fuelPricePerL: 92,
+    ac: false,
+    image: '/images/vehicles/auto.jpg',
+    rating: 4.7,
+    reviewsCount: 285,
+    hubCities: ['Madurai', 'Chennai', 'Kanchipuram', 'Thanjavur', 'Pondicherry'],
+    idealFor: 'Heritage old-town alleys, shopping bazaars & temple circuits',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 750,
+      securityDeposit: 2000,
+      freeKmPerDay: 120,
+      extraKmRate: 8,
+      licenseRequired: 'Valid 3W-NT / LMV DL',
+      note: 'Tourist tuk-tuk briefing & weather curtains included',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 1250,
+      driverAllowancePerDay: 500,
+      freeKmPerDay: 120,
+      extraKmRate: 10,
+      driverName: 'Murugan K.',
+      driverRating: 4.9,
+      driverLanguages: ['Tamil', 'English'],
+      driverBadge: 'Heritage Bazaar Specialist',
+      note: 'Wait-and-explore all day at temples, ghats & street markets',
+    },
+  },
+  {
+    id: 'rent-hatchback-swift',
+    name: 'Maruti Swift / Hyundai i20 (AC Hatchback)',
+    category: 'Cars & Sedans',
+    subType: 'Compact AC Hatchback',
+    seats: 4,
+    transmission: 'Manual / AMT',
+    fuelType: 'Petrol',
+    mileageKmPerL: 18,
+    fuelPricePerL: 102.5,
+    ac: true,
+    image: '/images/vehicles/mini.jpg',
+    rating: 4.82,
+    reviewsCount: 620,
+    hubCities: ['Chennai', 'Bengaluru', 'Madurai', 'Coimbatore', 'Kochi'],
+    idealFor: 'Small families, couples & easy parking in hill-town markets',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 1450,
+      securityDeposit: 3500,
+      freeKmPerDay: 220,
+      extraKmRate: 11,
+      licenseRequired: 'LMV Driving License',
+      note: 'FASTag enabled, chilled AC & CarPlay/Android Auto',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 2250,
+      driverAllowancePerDay: 600,
+      freeKmPerDay: 220,
+      extraKmRate: 13,
+      driverName: 'Senthil Nathan',
+      driverRating: 4.85,
+      driverLanguages: ['Tamil', 'English'],
+      driverBadge: 'Verified City & Intercity Driver',
+      note: 'Zero security deposit; driver manages traffic & parking',
+    },
+  },
+  {
+    id: 'rent-sedan-city',
+    name: 'Honda City / Maruti Dzire (Executive Sedan)',
+    category: 'Cars & Sedans',
+    subType: 'AC Highway Sedan',
+    seats: 4,
+    transmission: 'Automatic CVT / Manual',
+    fuelType: 'Petrol',
+    mileageKmPerL: 16,
+    fuelPricePerL: 102.5,
+    ac: true,
+    image: '/images/vehicles/sedan.jpg',
+    rating: 4.88,
+    reviewsCount: 490,
+    hubCities: ['Chennai', 'Bengaluru', 'Coimbatore', 'Trichy', 'Madurai', 'Goa'],
+    idealFor: 'Long highway runs, airport transfers & plush rear-seat legroom',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 1950,
+      securityDeposit: 4500,
+      freeKmPerDay: 250,
+      extraKmRate: 13,
+      licenseRequired: 'LMV Driving License',
+      note: 'Spacious 506L boot, cruise control & 24/7 roadside assistance',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 2850,
+      driverAllowancePerDay: 650,
+      freeKmPerDay: 250,
+      extraKmRate: 15,
+      driverName: 'Karthik M.',
+      driverRating: 4.92,
+      driverLanguages: ['Tamil', 'English', 'Hindi'],
+      driverBadge: 'Verified Highway Chauffeur',
+      note: 'Zero deposit; smooth NH44/NH48 intercity chauffeur service',
+    },
+  },
+  {
+    id: 'rent-ev-nexon',
+    name: 'Tata Nexon EV Max / MG ZS EV',
+    category: 'EV & Luxury',
+    subType: 'Electric Compact SUV',
+    seats: 5,
+    transmission: 'Single-Speed Automatic',
+    fuelType: 'Electric',
+    mileageKmPerL: 320,
+    fuelPricePerL: 95,
+    ac: true,
+    image: '/images/vehicles/ev.jpg',
+    rating: 4.9,
+    reviewsCount: 184,
+    hubCities: ['Chennai', 'Bengaluru', 'Coimbatore', 'Kochi', 'Mysuru'],
+    idealFor: 'Zero-tailpipe eco trips with CCS2 fast-charging highway access',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 2400,
+      securityDeposit: 5000,
+      freeKmPerDay: 250,
+      extraKmRate: 12,
+      licenseRequired: 'LMV Driving License',
+      note: 'RFID Zeon/Tata Power charger card pre-loaded',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 3300,
+      driverAllowancePerDay: 650,
+      freeKmPerDay: 250,
+      extraKmRate: 14,
+      driverName: 'Ramesh Babu',
+      driverRating: 4.9,
+      driverLanguages: ['Tamil', 'English'],
+      driverBadge: 'EV Route Planner Chauffeur',
+      note: 'Whisper-quiet cabin; driver schedules fast charging at coffee stops',
+    },
+  },
+  {
+    id: 'rent-suv-innova',
+    name: 'Toyota Innova Crysta / Hycross (7-Seater)',
+    category: 'SUV & 4x4',
+    subType: '7-Seater Family MUV',
+    seats: 7,
+    transmission: 'Automatic / 6-Speed Manual',
+    fuelType: 'Diesel',
+    mileageKmPerL: 13,
+    fuelPricePerL: 94.2,
+    ac: true,
+    image: '/images/vehicles/suv.jpg',
+    rating: 4.95,
+    reviewsCount: 745,
+    hubCities: ['Chennai', 'Ooty', 'Kodaikanal', 'Munnar', 'Madurai', 'Rameswaram', 'Bengaluru'],
+    idealFor: 'Joint family vacations, roof-carrier luggage & 36-hairpin Ooty ghats',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 2950,
+      securityDeposit: 6000,
+      freeKmPerDay: 250,
+      extraKmRate: 16,
+      licenseRequired: 'LMV Driving License',
+      note: 'Captain seats, dual-zone rear AC & luggage carrier option',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 3950,
+      driverAllowancePerDay: 750,
+      freeKmPerDay: 250,
+      extraKmRate: 18,
+      driverName: 'Selvamani R.',
+      driverRating: 4.95,
+      driverLanguages: ['Tamil', 'English', 'Malayalam'],
+      driverBadge: 'Nilgiri & Kodaikanal Ghat Veteran',
+      note: 'Zero deposit; top-rated mountain family driver (11+ yrs exp)',
+    },
+  },
+  {
+    id: 'rent-jeep-thar',
+    name: 'Mahindra Thar 4x4 Hard-Top (Off-Road Jeep)',
+    category: 'SUV & 4x4',
+    subType: '4x4 Adventure SUV',
+    seats: 4,
+    transmission: '4x4 Automatic / Manual',
+    fuelType: 'Diesel',
+    mileageKmPerL: 12,
+    fuelPricePerL: 94.2,
+    ac: true,
+    image: '/images/vehicles/jeep.jpg',
+    rating: 4.93,
+    reviewsCount: 310,
+    hubCities: ['Ooty', 'Munnar', 'Coorg', 'Wayanad', 'Coimbatore', 'Goa'],
+    idealFor: 'Tea plantation estates, Kolli Hills, Dhanushkodi dunes & misty trails',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 3400,
+      securityDeposit: 7500,
+      freeKmPerDay: 220,
+      extraKmRate: 18,
+      licenseRequired: 'LMV DL (Age 21+)',
+      note: '4H/4L transfer case, all-terrain tyres & dashcam equipped',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 4400,
+      driverAllowancePerDay: 800,
+      freeKmPerDay: 220,
+      extraKmRate: 20,
+      driverName: 'Bala Krishnan',
+      driverRating: 4.9,
+      driverLanguages: ['Tamil', 'English'],
+      driverBadge: 'Estate & 4x4 Trail Expert',
+      note: 'Local off-road marshal knows private viewpoints & safe estate tracks',
+    },
+  },
+  {
+    id: 'rent-luxury-sedan',
+    name: 'Mercedes-Benz E-Class / Toyota Camry',
+    category: 'EV & Luxury',
+    subType: 'VIP Luxury Sedan',
+    seats: 4,
+    transmission: '9G-Tronic Automatic',
+    fuelType: 'Petrol / Hybrid',
+    mileageKmPerL: 11,
+    fuelPricePerL: 102.5,
+    ac: true,
+    image: '/images/vehicles/luxury.jpg',
+    rating: 4.98,
+    reviewsCount: 118,
+    hubCities: ['Chennai', 'Bengaluru', 'Kochi', 'Coimbatore'],
+    idealFor: 'Honeymoons, VIP airport pickups, heritage palace stays & weddings',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 7500,
+      securityDeposit: 15000,
+      freeKmPerDay: 200,
+      extraKmRate: 38,
+      licenseRequired: 'LMV DL + Passport/Govt ID',
+      note: 'Comprehensive zero-dep cover & chilled minibar water',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 8900,
+      driverAllowancePerDay: 1200,
+      freeKmPerDay: 200,
+      extraKmRate: 42,
+      driverName: 'Anand Raj',
+      driverRating: 5.0,
+      driverLanguages: ['English', 'Tamil', 'Hindi'],
+      driverBadge: 'Uniformed VIP Chauffeur',
+      note: 'White-glove hospitality, flight tracking & door-to-door concierge',
+    },
+  },
+  {
+    id: 'rent-tempo-traveller',
+    name: 'Force Tempo Traveller (12-Seater AC)',
+    category: 'Tempo & Buses',
+    subType: 'Group Tourist Van',
+    seats: 12,
+    transmission: 'Manual Van',
+    fuelType: 'Diesel',
+    mileageKmPerL: 9,
+    fuelPricePerL: 94.2,
+    ac: true,
+    image: '/images/vehicles/tempo.jpg',
+    rating: 4.89,
+    reviewsCount: 390,
+    hubCities: ['Chennai', 'Madurai', 'Trichy', 'Coimbatore', 'Rameswaram', 'Bengaluru'],
+    idealFor: 'Navagraha temple circuits, friend reunions & corporate offsites',
+    withoutDriver: {
+      available: true,
+      pricePerDay: 3800,
+      securityDeposit: 8000,
+      freeKmPerDay: 250,
+      extraKmRate: 20,
+      licenseRequired: 'LMV / Light Commercial Van DL',
+      note: 'Pushback Maharaja seats, LED TV & large overhead luggage rack',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 4800,
+      driverAllowancePerDay: 850,
+      freeKmPerDay: 250,
+      extraKmRate: 22,
+      driverName: 'Manikandan T.',
+      driverRating: 4.9,
+      driverLanguages: ['Tamil', 'English', 'Hindi'],
+      driverBadge: 'Pilgrimage & Group Tour Specialist',
+      note: 'Zero deposit; experienced temple-timing & outstation coordinator',
+    },
+  },
+  {
+    id: 'rent-minibus-26',
+    name: '26-Seater AC Luxury Tourist Mini Bus',
+    category: 'Tempo & Buses',
+    subType: 'Tourist Mini Coach',
+    seats: 26,
+    transmission: 'Air-Suspension Coach',
+    fuelType: 'Diesel',
+    mileageKmPerL: 6.5,
+    fuelPricePerL: 94.2,
+    ac: true,
+    image: '/images/vehicles/minibus.jpg',
+    rating: 4.87,
+    reviewsCount: 165,
+    hubCities: ['Chennai', 'Madurai', 'Coimbatore', 'Trichy', 'Salem'],
+    idealFor: 'Extended family weddings, college tours & multi-city pilgrimages',
+    withoutDriver: {
+      available: false,
+      pricePerDay: 0,
+      securityDeposit: 0,
+      freeKmPerDay: 250,
+      extraKmRate: 0,
+      licenseRequired: 'Heavy PSV Badge Required',
+      note: 'Available With Driver Only per commercial passenger vehicle safety rules',
+    },
+    withDriver: {
+      available: true,
+      pricePerDay: 7800,
+      driverAllowancePerDay: 1100,
+      freeKmPerDay: 250,
+      extraKmRate: 34,
+      driverName: 'Pandi Durai',
+      driverRating: 4.9,
+      driverLanguages: ['Tamil', 'English', 'Hindi'],
+      driverBadge: 'Licensed PSV Heavy Coach Driver',
+      note: 'Includes driver + cleaner bata; recliner seats, PA mic & huge luggage hold',
+    },
+  },
+];
+
+app.get('/api/rentals', (req, res) => {
+  const driverMode = String(req.query.driverMode || 'all').toLowerCase();
+  const category = String(req.query.category || 'all').toLowerCase();
+  const q = String(req.query.q || '').trim().toLowerCase();
+
+  const filtered = RENTAL_FLEET.filter((v) => {
+    if (driverMode === 'without_driver' && !v.withoutDriver?.available) return false;
+    if (driverMode === 'with_driver' && !v.withDriver?.available) return false;
+    if (category && category !== 'all' && v.category.toLowerCase() !== category) return false;
+    if (q) {
+      const hay = `${v.name} ${v.category} ${v.subType} ${v.fuelType} ${v.idealFor} ${(v.hubCities || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  res.json({
+    total: filtered.length,
+    driverModes: ['without_driver', 'with_driver'],
+    categories: ['All', 'Two-Wheeler', 'Auto / Tuk-Tuk', 'Cars & Sedans', 'SUV & 4x4', 'EV & Luxury', 'Tempo & Buses'],
+    rentals: filtered,
   });
 });
 
@@ -3045,10 +3779,35 @@ app.get('/api/geocode', async (req, res) => {
   res.json({ results: deduped.slice(0, limit) });
 });
 
+app.get('/api/config/maps', (_req, res) => {
+  res.json({
+    provider: 'google_maps',
+    apiKey: String(process.env.GOOGLE_MAPS_API_KEY || '').trim(),
+  });
+});
+
 app.get('/api/geocode/reverse', async (req, res) => {
   const lat = Number(req.query.lat);
   const lng = Number(req.query.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ error: 'Valid lat/lng required' });
+  const gKey = String(process.env.GOOGLE_MAPS_API_KEY || '').trim();
+  if (gKey) {
+    try {
+      const gUrl = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${encodeURIComponent(gKey)}`;
+      const gData = await fetch(gUrl, { signal: AbortSignal.timeout(3500) }).then((r) => r.json());
+      if (gData?.status === 'OK' && Array.isArray(gData.results) && gData.results.length > 0) {
+        const first = gData.results[0];
+        const parts = String(first.formatted_address || '').split(',').map((s) => s.trim()).filter(Boolean);
+        return res.json({
+          name: parts[0] || `Pinned (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+          address: first.formatted_address,
+          lat,
+          lng,
+          source: 'google_maps',
+        });
+      }
+    } catch {}
+  }
   try {
     const u = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=17&addressdetails=1`;
     const r = await fetch(u, { headers: { Accept: 'application/json', 'User-Agent': 'TripNest-TravelApp/2.0' }, signal: AbortSignal.timeout(3000) });
